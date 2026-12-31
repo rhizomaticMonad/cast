@@ -19,6 +19,7 @@ priv const CAST_TZ_REFRESH_MS: u64 = 900_000u64 // 15 min
 @derive(Copy, Eq, Show)
 priv enum CastUiAction {
     ToggleEnabled
+    SplitOptionKeys
     BeginRecordHotkey
     SetScope { scope: i32 }
     SetIdleSec { sec: u32 }
@@ -57,6 +58,7 @@ priv struct CastViewState {
     now_ms: u64 = 0u64
     supported: bool = true
     recording_hotkey: bool = false
+    can_split_option: bool = false
 }
 
 priv struct LiveCastRuntime {
@@ -96,6 +98,11 @@ priv fn cast_alloc_job_id(mut gen: u64) -> u64 {
 
 priv fn cast_owns_asr_job(cast_job_id: u64, event_job_id: u64) -> bool {
     cast_job_id != 0u64 && event_job_id == cast_job_id
+}
+
+priv fn cast_can_split_option_conflict(cast_b: HotkeyBinding, primary_b: HotkeyBinding) -> bool {
+    primary_b.key_code is .None && primary_b.opt is .Any
+        && cast_b.key_code is .None && !(cast_b.opt is .Off)
 }
 
 priv fn cast_hotkey_label(b: HotkeyBinding) -> str {
@@ -587,7 +594,13 @@ priv fn cast_apply_recorded_hotkey(mut app: LiveRuntime, b: HotkeyBinding, mut d
     let nb = b
     nb.mode = HotkeyMode.Hold
     if cast_conflict_for(nb, app.settings, app.capture.settings) is .Some(who) {
-        app.history.status_note = "Conflicts with ${who}"
+        let split_ok = cast_can_split_option_conflict(nb, app.settings.binding)
+        app.history.cast_ui.can_split_option = split_ok
+        app.history.status_note = if split_ok {
+            "Option is used by Dictation. Split Option keys to enable Cast."
+        } else {
+            "Conflicts with ${who}"
+        }
         app.history.dirty = true
         return false
     }
@@ -595,6 +608,7 @@ priv fn cast_apply_recorded_hotkey(mut app: LiveRuntime, b: HotkeyBinding, mut d
     cast_save_settings(mut db, app.cast.cfg)
     cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
     cast_sync_view(mut app.cast, mut app.history, app.history.cast_ui.now_ms)
+    app.history.cast_ui.can_split_option = false
     app.history.status_note = "Cast: ${cast_hotkey_label(nb)}"
     app.history.dirty = true
     true
@@ -630,17 +644,43 @@ priv fn apply_cast_ui_action(mut app: LiveRuntime, act: CastUiAction, _now_ns: u
             let want = !app.cast.cfg.enabled
             if want {
                 if cast_conflict_for(app.cast.cfg.binding, app.settings, app.capture.settings) is .Some(who) {
-                    app.history.status_note = "Conflicts with ${who}"
+                    let split_ok = cast_can_split_option_conflict(app.cast.cfg.binding, app.settings.binding)
+                    app.history.cast_ui.can_split_option = split_ok
+                    app.history.status_note = if split_ok {
+                        "Option is used by Dictation. Split Option keys to enable Cast."
+                    } else {
+                        "Conflicts with ${who}"
+                    }
                     app.history.dirty = true
                     return
                 }
             } else {
                 cast_cancel_if_active(mut app)
             }
+            app.history.cast_ui.can_split_option = false
+            app.history.status_note = ""
             app.cast.cfg.enabled = want
             cast_save_settings(mut db, app.cast.cfg)
             cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
             app.menu.last_refresh_ns = 0u64
+        }
+        CastUiAction.SplitOptionKeys => {
+            if !host_cast_supported() { return }
+            let split_dict = app.settings.binding
+            split_dict.opt = if app.cast.cfg.binding.opt is .Right { .Left } else { .Right }
+            apply_live_primary_hotkey(mut app.settings, split_dict, app.machine.is_active(), true, mut db)
+            if cast_conflict_for(app.cast.cfg.binding, app.settings, app.capture.settings) is .Some(who) {
+                app.history.cast_ui.can_split_option = false
+                app.history.status_note = "Conflicts with ${who}"
+            } else {
+                app.cast.cfg.enabled = true
+                cast_save_settings(mut db, app.cast.cfg)
+                cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+                app.history.cast_ui.can_split_option = false
+                let dict_lbl = if split_dict.opt is .Left { "Left Option" } else { "Right Option" }
+                app.history.status_note = "Dictation: ${dict_lbl} · Cast: ${cast_hotkey_label(app.cast.cfg.binding)}"
+                app.menu.last_refresh_ns = 0u64
+            }
         }
         CastUiAction.BeginRecordHotkey => {
             if !host_cast_supported() { return }

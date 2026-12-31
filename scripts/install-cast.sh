@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build, persistently sign, and install Hex Cast.app into /Applications.
+# Build, persistently sign, and install Hex Cast.app into /Applications (macOS),
+# or stage the release binary on Linux/Windows.
+# Defaults to --fast so end-user installs skip the long dev sanitizer suite; pass --test to run it.
 # Hex Cast uses bundle ID com.rhizomaticmonad.hex-cast and shares ~/.blood-hex with Blood Hex,
 # while leaving any existing /Applications/Hex.app untouched.
 set -euo pipefail
@@ -8,19 +10,26 @@ cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
 
-FAST_FLAG=()
+FAST_FLAG=(--fast)
 UNSIGNED=0
 UNSIGNED_FLAG=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast|--skip-tests) FAST_FLAG=(--fast); shift ;;
+    --test)              FAST_FLAG=(); shift ;;
     --unsigned)          UNSIGNED=1; UNSIGNED_FLAG=(--unsigned); shift ;;
     *)
-      echo "usage: scripts/install-cast.sh [--fast|--skip-tests] [--unsigned]" >&2
+      echo "usage: scripts/install-cast.sh [--fast|--skip-tests|--test] [--unsigned]" >&2
       exit 2
       ;;
   esac
 done
+
+if hex_is_windows; then
+  ./scripts/build.sh --release --name "Hex Cast" --id "com.rhizomaticmonad.hex-cast" ${FAST_FLAG[@]+"${FAST_FLAG[@]}"} ${UNSIGNED_FLAG[@]+"${UNSIGNED_FLAG[@]}"}
+  echo "install-cast.sh: built Hex Cast release under $ROOT/.build/"
+  exit 0
+fi
 
 if [ "$(uname -s)" = "Linux" ]; then
   ./scripts/build.sh --release ${FAST_FLAG[@]+"${FAST_FLAG[@]}"}

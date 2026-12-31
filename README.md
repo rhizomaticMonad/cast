@@ -28,21 +28,25 @@ Build and install /Applications/Hex Cast.app (com.rhizomaticmonad.hex-cast), ver
 
 ## Manual install (macOS, Apple silicon 15+)
 
+> **Already running Hex (Hex 4 beta)?** Quit it before opening `Hex Cast.app`. Both share `~/.blood-hex/ctl.sock`, so opening Hex Cast while Hex is running focuses the existing Hex window instead.
+
 Cast defaults to opt-in (`cast_enabled=0`, `lock_immune_to_escape=0`) so it never hijacks stock `Option` dictation on a fresh install.
 
-Set `BLOOD_HEX_CODESIGN_ID` to a persistent local code-signing identity (or create a `"Blood Hex Local Dev"` self-signed Code Signing cert in Keychain Access) so macOS keeps permissions across rebuilds:
+`scripts/install-cast.sh` skips the long dev test suite by default (pass `--test` to run it) and auto-detects `"Blood Hex Local Dev"`, `"Developer ID Application:"`, or `"Apple Development:"` signing identities. If you have no Apple Developer account, create a self-signed **Code Signing** certificate named `"Blood Hex Local Dev"` in Keychain Access so macOS keeps permissions across rebuilds:
 
 ```sh
 git clone https://github.com/rhizomaticMonad/cast.git
 cd cast
 bash scripts/install-toolchain.sh
 bash scripts/bootstrap.sh
-BLOOD_HEX_CODESIGN_ID="<your-codesign-id>" ./scripts/install-cast.sh
+./scripts/install-cast.sh
 ```
 
 `scripts/install-cast.sh` installs `/Applications/Hex Cast.app` (`com.rhizomaticmonad.hex-cast`), shares `~/.blood-hex` for SQLite history/settings, reuses speech models in `~/Library/Application Support/hex/models`, and leaves `/Applications/Hex.app` untouched.
 
-To enable the recommended split (`Right Option` dictation, `Left Option` Cast, `Escape` ignored while locked):
+To turn on Cast in the UI, open the **Cast** tab (`Cmd+9`) and toggle **Enable Cast**. If `Option` is currently bound to dictation, click **Split Option Keys** to move dictation to `Right Option` and assign `Left Option` to Cast in one click.
+
+Or configure the same split from the terminal (`Right Option` dictation, `Left Option` Cast, `Escape` ignored while locked):
 
 ```sh
 EXE="/Applications/Hex Cast.app/Contents/MacOS/blood-hex"
@@ -65,8 +69,8 @@ BLOOD_HEX_CODESIGN_ID="<your-codesign-id>" ./scripts/build.sh --dev --fast
 
 `scripts/install-toolchain.sh` downloads Blood `0.0.26` and pinned packages from [anomalyco/blood](https://github.com/anomalyco/blood). See [docs/linux-and-windows.md](docs/linux-and-windows.md) for system dependencies.
 
-- **Windows (`x86_64`, Git Bash):** full Cast support (`HWND` raising, `EnumWindows`, idle/lock/suspend mask). Run `bash scripts/install-toolchain.sh && bash scripts/bootstrap.sh && ./scripts/build.sh --release --fast`.
-- **Linux (`x86_64` / `arm64`):** keeps the dictation lock improvement and honestly gates Cast UI behind platform capability checks. Run `bash scripts/install-toolchain.sh && bash scripts/bootstrap.sh && ./scripts/build-transcribe.sh linux-x86_64 --install && ./scripts/build.sh --release --fast`.
+- **Windows (`x86_64`, Git Bash):** full Cast support (`HWND` raising, `EnumWindows`, idle/lock/suspend mask). Run `bash scripts/install-toolchain.sh && bash scripts/bootstrap.sh && ./scripts/install-cast.sh`.
+- **Linux (`x86_64` / `arm64`):** keeps the dictation lock improvement and honestly gates Cast UI behind platform capability checks. Run `bash scripts/install-toolchain.sh && bash scripts/bootstrap.sh && ./scripts/build-transcribe.sh linux-x86_64 --install && ./scripts/install-cast.sh` (use `linux-arm64` on ARM).
 
 ## Attribution and license
 

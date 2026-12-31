@@ -168,7 +168,11 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         st.search_focus = true
     }
     if demo.edit && st.tab is .Vocabulary { st.edit_vocab_row(1, .Replace) }
-    if demo.release { st.app_name = hex_bundle_display_name(UPDATER_BUNDLE_ID) }
+    if demo.release {
+        st.app_name = hex_bundle_display_name(UPDATER_BUNDLE_ID)
+    } else if st.tab is .Cast {
+        st.app_name = hex_bundle_display_name("com.rhizomaticmonad.hex-cast")
+    }
     st.blood_theme = demo.blood
     st.theme_mode = if demo.light { .Light } else { .Dark }
     if !demo.empty && st.modes.modes.len() == 0 {

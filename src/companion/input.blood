@@ -256,7 +256,7 @@ priv fn page_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
         WindowTab.Captures => if capture_intro_shown(st.captures) { capture_intro_content_bottom_for(st.captures, st.width) } else { captures_page_content_bottom(st.captures) }
         WindowTab.Modes => modes_content_bottom_for(st.modes, st.width)
         WindowTab.Labs => labs_content_bottom(st.width, snap)
-        WindowTab.Cast => cast_content_bottom(st.width, st.cast_ui)
+        WindowTab.Cast => cast_content_bottom(st.width, st.cast_ui, st.status_note)
         _ => 0.0
     }
 }

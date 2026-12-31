@@ -30,7 +30,7 @@ On macOS, this build requires **Apple silicon (`arm64`) and macOS 15+**.
 - **Never overwrite, move, or delete `/Applications/Hex.app`.**
 - Hex Cast installs to `/Applications/Hex Cast.app` with bundle ID `com.rhizomaticmonad.hex-cast`.
 - It shares `~/.blood-hex` for SQLite history/settings and reuses speech models in `~/Library/Application Support/hex/models`.
-- Only one app should hold `~/.blood-hex/ctl.sock` and the global hotkey listener at a time. Before launching Hex Cast, ask the user before quitting any running `Hex` or `Blood Hex` instance. Use `./scripts/ctl.sh --socket "$HOME/.blood-hex/ctl.sock" quit` when a control socket is active.
+- Only one app should hold `~/.blood-hex/ctl.sock` and the global hotkey listener at a time. Opening `/Applications/Hex Cast.app` while Hex 4 beta is already running focuses the existing Hex window and exits, so always ask the user before quitting any running `Hex` or `Blood Hex` instance first. Use `./scripts/ctl.sh --socket "$HOME/.blood-hex/ctl.sock" quit` when a control socket is active.
 
 ## 3. Code signing
 
@@ -40,8 +40,8 @@ Check for an existing persistent code-signing identity:
 security find-identity -v -p codesigning
 ```
 
-- If a persistent identity exists (for example `"Blood Hex Local Dev"` or `"Apple Development: ..."`), pass it via `BLOOD_HEX_CODESIGN_ID="<id-or-hash>"`.
-- If none exists, guide the user to create a local self-signed **Code Signing** certificate named `"Blood Hex Local Dev"` in Keychain Access (Certificate Assistant -> Create a Certificate -> Identity Type: Self Signed Root -> Certificate Type: Code Signing) so macOS keeps Microphone, Accessibility, and Input Monitoring permissions across rebuilds.
+- `scripts/build.sh` auto-detects `"Blood Hex Local Dev"`, `"Developer ID Application:"`, and `"Apple Development:"` in that order. Pass `BLOOD_HEX_CODESIGN_ID="<id-or-hash>"` only if you need to override the choice.
+- If none exists, guide the user to create a local self-signed **Code Signing** certificate named `"Blood Hex Local Dev"` in Keychain Access (Certificate Assistant -> Create a Certificate -> Identity Type: Self Signed Root -> Certificate Type: Code Signing) so macOS keeps Microphone, Accessibility, and Input Monitoring permissions across rebuilds. Self-signed certs work cleanly with `./scripts/install-cast.sh` (`--timestamp=none` is selected automatically for non-Apple identities).
 - **Never** touch `TCC.db`, run `tccutil`, or try to bypass macOS privacy prompts.
 
 ## 4. Clone, bootstrap, build, and install
@@ -51,14 +51,14 @@ git clone https://github.com/rhizomaticMonad/cast.git
 cd cast
 bash scripts/install-toolchain.sh
 bash scripts/bootstrap.sh
-BLOOD_HEX_CODESIGN_ID="<your-codesign-id>" ./scripts/install-cast.sh
+./scripts/install-cast.sh
 ```
 
-`scripts/install-cast.sh` builds `Hex Cast.app`, verifies hardened-runtime entitlements and signature, copies it to `/Applications/Hex Cast.app`, and registers it with LaunchServices.
+`scripts/install-cast.sh` skips the long dev test suite by default (pass `--test` to run it), builds `Hex Cast.app`, verifies hardened-runtime entitlements and signature, copies it to `/Applications/Hex Cast.app`, and registers it with LaunchServices.
 
 ## 5. Ask before changing hotkeys
 
-Fresh installs default to `cast_enabled=0` and `lock_immune_to_escape=0` so existing `Option` dictation is never hijacked unexpectedly.
+Fresh installs default to `cast_enabled=0` and `lock_immune_to_escape=0` so existing `Option` dictation is never hijacked unexpectedly. Users can also open the **Cast** tab (`Cmd+9`), click **Enable Cast**, and click **Split Option Keys** to apply the split in the UI.
 
 Before running the commands below, ask the user whether they want the recommended split:
 - `Right Option`: dictation (`right-option-auto`)

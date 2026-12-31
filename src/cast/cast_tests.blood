@@ -175,3 +175,19 @@ test "cast allocates monotonic ASR job IDs from shared gen and excludes Hex Cast
     assert targets.len() == 2u64
     assert targets[0].app_name == "Obsidian"
 }
+
+test "cast detects splittable Option conflict and handles Split Option Keys click" {
+    let lopt = HotkeyBinding { opt: .Left, mode: .Hold }
+    let any_opt = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+    let ropt = HotkeyBinding { opt: .Right, mode: .HoldOrDoubleTap }
+    assert cast_can_split_option_conflict(lopt, any_opt)
+    assert !cast_can_split_option_conflict(lopt, ropt)
+
+    let st = HistoryUiState.new()
+    st.tab = WindowTab.Cast
+    st.status_note = "Option is used by Dictation. Split Option keys to enable Cast."
+    st.cast_ui.can_split_option = true
+    let lay = cast_layout(st.width, st.page_scroll, st.cast_ui, true)
+    let btn = cast_split_btn_rect(lay.c_note)
+    assert cast_pane_click(mut st, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5) == .Some(.SplitOptionKeys)
+}

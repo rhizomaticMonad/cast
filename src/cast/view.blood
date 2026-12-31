@@ -13,6 +13,7 @@ priv struct CastLayout {
     col_x: f32
     col_w: f32
     c_cfg: ui.Rect
+    c_note: ui.Rect
     kpi_y: f32
     kpi_w: f32
     kpi_two_col: bool
@@ -55,17 +56,18 @@ priv fn cast_range_idx(r: CastRange) -> u64 {
     match r { .Today => 0u64, .Days7 => 1u64, .Days30 => 2u64, .All => 3u64 }
 }
 
-priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
+priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState, has_note: bool) -> CastLayout {
     let col_x = pane_content_x(w_pt)
     let col_w = pane_content_w(w_pt)
     let y = DS_HEADER_H + DS_SPACE_5 - scroll_y
+    let empty = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     if !cv.supported {
         let c_cfg = ui.Rect.new(col_x, y, col_w, CV_ROW_H)
-        let empty = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
-        return CastLayout { col_x, col_w, c_cfg, kpi_y: 0.0, kpi_w: 0.0, kpi_two_col: false, c_chart: empty, c_apps: empty, c_tl: empty, bottom: c_cfg.y + c_cfg.h + DS_SPACE_5 }
+        return CastLayout { col_x, col_w, c_cfg, c_note: empty, kpi_y: 0.0, kpi_w: 0.0, kpi_two_col: false, c_chart: empty, c_apps: empty, c_tl: empty, bottom: c_cfg.y + c_cfg.h + DS_SPACE_5 }
     }
     let c_cfg = ui.Rect.new(col_x, y, col_w, 6.0 * CV_ROW_H)
-    y = c_cfg.y + c_cfg.h + DS_SECTION_GAP + 28.0 // space for range bar
+    let c_note = if has_note { ui.Rect.new(col_x, c_cfg.y + c_cfg.h + DS_SPACE_2, col_w, 38.0) } else { empty }
+    y = if has_note { c_note.y + c_note.h + DS_SECTION_GAP + 28.0 } else { c_cfg.y + c_cfg.h + DS_SECTION_GAP + 28.0 }
     let kpi_y = y
     let kpi_two_col = col_w < 520.0
     let kpi_w = if kpi_two_col { (col_w - DS_SPACE_2) * 0.5 } else { (col_w - DS_SPACE_2 * 3.0) * 0.25 }
@@ -81,6 +83,7 @@ priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
         col_x,
         col_w,
         c_cfg,
+        c_note,
         kpi_y,
         kpi_w,
         kpi_two_col,
@@ -91,8 +94,13 @@ priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
     }
 }
 
-priv fn cast_content_bottom(w_pt: f32, cv: CastViewState) -> f32 {
-    cast_layout(w_pt, 0.0, cv).bottom
+priv fn cast_content_bottom(w_pt: f32, cv: CastViewState, status_note: str) -> f32 {
+    cast_layout(w_pt, 0.0, cv, !status_note.is_empty()).bottom
+}
+
+priv fn cast_split_btn_rect(c_note: ui.Rect) -> ui.Rect {
+    let w = push_button_w("", "Split Option Keys")
+    ui.Rect.new(c_note.x + c_note.w - DS_ROW_PX - w, c_note.y + (c_note.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
 }
 
 priv fn cast_header_btn_rect(w_pt: f32, symbol: str, label: str) -> ui.Rect {
@@ -116,8 +124,9 @@ priv fn cast_kpi_rect(lay: CastLayout, idx: u64) -> ui.Rect {
 
 priv fn cast_pane_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<CastUiAction> {
     let cv = st.cast_ui
+    let has_note = !st.status_note.is_empty()
     let clip = page_clip(st.width, st.height)
-    let lay = cast_layout(st.width, st.page_scroll, cv)
+    let lay = cast_layout(st.width, st.page_scroll, cv, has_note)
     if !cv.supported {
         if !rect_contains(clip, x, y) { return .None }
         if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 0u64, CV_ROW_H), x, y) { return .Some(.ToggleLockEscape) }
@@ -158,6 +167,12 @@ priv fn cast_pane_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<CastUi
     }
     if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 4u64, CV_ROW_H), x, y) { return .Some(.ToggleMenuTimer) }
     if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 5u64, CV_ROW_H), x, y) { return .Some(.ToggleLockEscape) }
+
+    if has_note && cv.can_split_option {
+        if rect_contains(slop(cast_split_btn_rect(lay.c_note), 2.0), x, y) {
+            return .Some(.SplitOptionKeys)
+        }
+    }
 
     // Range bar above KPIs
     let rng_lbls = cast_range_labels()
@@ -210,9 +225,10 @@ priv fn cast_draw_kpi(
 
 priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     let cv = st.cast_ui
+    let has_note = !st.status_note.is_empty()
     let clip = page_clip(st.width, st.height)
     let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
-    let lay = cast_layout(st.width, st.page_scroll, cv)
+    let lay = cast_layout(st.width, st.page_scroll, cv, has_note)
 
     if !cv.supported {
         draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Cast, pal)
@@ -279,6 +295,24 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
 
     lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 4u64, clip, "menubar.rectangle", "Menu bar timer", "Show compact elapsed minutes while tracking", cv.cfg.show_menu_timer, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 5u64, clip, "lock", "Keep double-tap locked", "Ignore Escape while hands-free dictation is locked", cv.cfg.lock_immune_to_escape, ptr, pal)
+
+    if has_note && lay.c_note.y + lay.c_note.h >= clip.y && lay.c_note.y <= clip.y + clip.h {
+        draw_group(mut fb, lay.c_note, clip, pal)
+        let is_warn = cv.can_split_option || st.status_note.starts_with("Conflicts")
+        let n_sym = if is_warn { "exclamationmark.triangle" } else { "checkmark.circle.fill" }
+        let n_col = if is_warn { pal.warning } else { pal.status_ok }
+        let n_cy = lay.c_note.y + lay.c_note.h * 0.5
+        push_symbol(mut fb, mut tb, ui.Rect.new(lay.c_note.x + DS_ROW_PX, n_cy - 7.0, 14.0, 14.0), clip, n_sym, DS_FONT_SUB, ICON_WEIGHT_MEDIUM, n_col)
+        let tx = lay.c_note.x + DS_ROW_PX + 22.0
+        let tw: f32 = if cv.can_split_option {
+            let sbtn = cast_split_btn_rect(lay.c_note)
+            draw_push_button(mut fb, mut tb, sbtn, clip, "", "Split Option Keys", ButtonTone.Accent, ptr.on(sbtn), pal)
+            hex_dsp.f32_max(sbtn.x - tx - DS_SPACE_2, 0.0)
+        } else {
+            hex_dsp.f32_max(lay.c_note.x + lay.c_note.w - DS_ROW_PX - tx, 0.0)
+        }
+        push_text(mut fb, mut tb, text_line(tx, n_cy, tw, DS_FONT_SUB), clip, st.status_note, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+    }
 
     // Range bar
     let rng_lbls = cast_range_labels()

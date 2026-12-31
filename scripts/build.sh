@@ -627,8 +627,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>${APP_NAME}</string>
-  <key>CFBundleAlternateNames</key><array><string>Blood Hex</string><string>Hex</string></array>
-  <key>MDItemKeywords</key><string>Blood Hex,Hex,voice dictation,transcription</string>
+  <key>CFBundleAlternateNames</key><array><string>Hex Cast</string><string>Cast</string><string>Blood Hex</string><string>Hex</string></array>
+  <key>MDItemKeywords</key><string>Hex Cast,Cast,Blood Hex,Hex,voice dictation,transcription</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
   <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
@@ -650,12 +650,13 @@ PLIST
 plutil -lint "$APP_DIR/Contents/Info.plist" >/dev/null
 
 if [ "$UNSIGNED" != "1" ]; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
   SIGN_ID="${BLOOD_HEX_CODESIGN_ID:-${BLOOD_HEX_SIGN_IDENTITY:-${CODESIGN_IDENTITY:-}}}"
   if [ -z "$SIGN_ID" ]; then
-    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
     for cand in \
       "Blood Hex Local Dev" \
-      "Developer ID Application:"; do
+      "Developer ID Application:" \
+      "Apple Development:"; do
       if grep -Fq "$cand" <<< "$IDENTITIES"; then
         SIGN_ID="$(printf '%s\n' "$IDENTITIES" | grep -F "$cand" | head -n 1 | sed -n 's/.*"\(.*\)".*/\1/p')"
         break
@@ -671,9 +672,16 @@ if [ "$UNSIGNED" != "1" ]; then
       echo "build.sh: missing $ENTITLEMENTS" >&2
       exit 1
     fi
+    MATCHED_ID_NAME="$(printf '%s\n' "$IDENTITIES" | grep -F "$SIGN_ID" | head -n 1 | sed -n 's/.*"\(.*\)".*/\1/p' || true)"
+    case "${MATCHED_ID_NAME:-$SIGN_ID}" in
+      "Developer ID Application:"*|"Apple Development:"*|"Apple Distribution:"*|"Mac Developer:"*|"3rd Party Mac Developer Application:"*)
+        TS_FLAG="--timestamp" ;;
+      *)
+        TS_FLAG="--timestamp=none" ;;
+    esac
     # Notarization checks the DSP library's timestamp independently of the app.
-    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP_DIR/Contents/Frameworks/libhex_dsp.dylib"
-    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$APP_DIR"
+    codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_ID" "$APP_DIR/Contents/Frameworks/libhex_dsp.dylib"
+    codesign --force --options runtime "$TS_FLAG" --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$APP_DIR"
     codesign --verify --deep --strict --verbose=1 "$APP_DIR" 2>&1 | sed 's/^/build.sh: /'
     verify_entitlements "$APP_DIR"
     echo "build.sh: verified entitlements on $APP_DIR (audio-input + apple-events + calendars + camera)"
