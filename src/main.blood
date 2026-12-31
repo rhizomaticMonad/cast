@@ -64,7 +64,8 @@ priv fn default_home_dir_for_exe_channel(home: str, exe_path: str, channel: str)
     } else if ch == "dev" {
         false
     } else {
-        let is_mac_release = (exe_path.contains("/Blood Hex.app/Contents/MacOS/")
+        let is_mac_release = (exe_path.contains("/Hex Cast.app/Contents/MacOS/")
+            || exe_path.contains("/Blood Hex.app/Contents/MacOS/")
             || exe_path.contains("/Hex.app/Contents/MacOS/"))
             && !exe_path.contains("Dev.app")
         is_mac_release || is_windows_release_exe_path(exe_path)
@@ -84,9 +85,15 @@ priv fn default_home_dir_for_exe(home: str, exe_path: str) -> str {
     default_home_dir_for_exe_channel(home, exe_path, "")
 }
 
-/// User-facing app name for the running bundle (`"Hex"` for `anomaly.hex`, else `"Blood Hex"`).
+/// User-facing app name for the running bundle (`"Hex"` for `anomaly.hex`, `"Hex Cast"` for `com.rhizomaticmonad.hex-cast`, else `"Blood Hex"`).
 priv fn hex_bundle_display_name(bundle_id: str) -> str {
-    if bundle_id == UPDATER_BUNDLE_ID { "Hex" } else { "Blood Hex" }
+    if bundle_id == UPDATER_BUNDLE_ID {
+        "Hex"
+    } else if bundle_id == "com.rhizomaticmonad.hex-cast" {
+        "Hex Cast"
+    } else {
+        "Blood Hex"
+    }
 }
 
 /// The running program's own path as the OS states it (`_NSGetExecutablePath` canonicalized on

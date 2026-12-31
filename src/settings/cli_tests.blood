@@ -363,6 +363,8 @@ test "Live words width: only long lines scroll and the last word holds its inset
 
 test "default_home_dir_for_exe isolates Release from Dev and CLI" {
     let home = "/Users/example"
+    assert default_home_dir_for_exe(home, "/Applications/Hex Cast.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
+    assert default_home_dir_for_exe(home, "/Applications/Hex Cast Dev.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex-dev"
     assert default_home_dir_for_exe(home, "/Applications/Blood Hex.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
     assert default_home_dir_for_exe(home, "/Applications/Hex.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
     assert default_home_dir_for_exe(home, "/Applications/Hex.app/Contents/MacOS/hex") == "/Users/example/.blood-hex"
@@ -382,6 +384,7 @@ test "default_home_dir_for_exe isolates Release from Dev and CLI" {
     assert default_home_dir_for_exe_channel(whome, "D:\\portable\\blood-hex.exe", "release") == "C:\\home\\example\\.blood-hex"
     assert default_home_dir_for_exe_channel(whome, "C:\\Program Files\\Blood Hex\\blood-hex.exe", "dev") == "C:\\home\\example\\.blood-hex-dev"
     assert hex_bundle_display_name("anomaly.hex") == "Hex"
+    assert hex_bundle_display_name("com.rhizomaticmonad.hex-cast") == "Hex Cast"
     assert hex_bundle_display_name("com.kitlangton.blood-hex") == "Blood Hex"
     assert hex_bundle_display_name("") == "Blood Hex"
 }

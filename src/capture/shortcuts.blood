@@ -91,7 +91,7 @@ priv fn capture_uses_macos_default_hotkeys(is_macos: bool, bundle_id: str, chann
     if ch == "release" { return true }
     let bid = bundle_id.trim()
     if bid.len() == 0 || bid.ends_with(".dev") { return false }
-    bid == UPDATER_BUNDLE_ID || bid == "com.kitlangton.blood-hex" || bid == "anomaly.blood-hex"
+    bid == UPDATER_BUNDLE_ID || bid == "com.rhizomaticmonad.hex-cast" || bid == "com.kitlangton.blood-hex" || bid == "anomaly.blood-hex"
 }
 
 @budget(max_heap_allocs: 0)
