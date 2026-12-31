@@ -1,6 +1,16 @@
-/// Thin Blood wrappers over Cast's window-raise and power/idle host shims.
+/// Thin Blood wrappers over Cast's target-listing, window-raise, and power/idle host shims.
 /// Only files under `src/host/` may touch `hex_host.*`.
 namespace hex
+
+@budget(max_heap_allocs: 0)
+priv fn host_cast_supported() -> bool {
+    std.os.macos() || std.os.windows()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn host_cast_power_supported() -> bool {
+    std.os.macos() || std.os.windows()
+}
 
 priv fn host_cast_raise_window(pid: i64, wid: u64, bundle: str) -> bool needs { hex_host.PasteHost } {
     hex_host.PasteHost.cast_raise_window(pid, wid, std.bytes.of_str(bundle).view_of()) != 0u64
@@ -10,4 +20,17 @@ priv fn host_cast_power_state() -> (u64, u64) needs { hex_host.PasteHost } {
     let buf: [u64; 1] = [0u64]
     let mask = hex_host.PasteHost.cast_power_state(mut buf)
     (mask, buf[0])
+}
+
+/// Lists visible on-screen windows plus running regular apps as 5-column TSV
+/// (`wid\tpid\tbundle_id\tapp_name\ttitle`). Works without Screen Recording permission;
+/// titles are enriched only when already authorized (never triggers a prompt).
+priv fn host_cast_list_targets() -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(32768, 0u8)
+        let raw_n = hex_host.PasteHost.cast_list_targets(mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if n == 0 { return "" }
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
 }

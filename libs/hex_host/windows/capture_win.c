@@ -643,6 +643,55 @@ uint64_t hex_mac_screen_list_windows(uint8_t *out, uint64_t out_cap) {
     return c.written;
 }
 
+static BOOL CALLBACK hx_enum_cast_cb(HWND hwnd, LPARAM lp) {
+    HxWinListCtx *c = (HxWinListCtx *)lp;
+    if (hwnd == c->shell || hwnd == c->desktop || !IsWindowVisible(hwnd)) return TRUE;
+    DWORD pid = 0, cloaked = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid || pid == c->self_pid || (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) return TRUE;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
+    wchar_t cls[64] = { 0 };
+    if (GetClassNameW(hwnd, cls, 64) > 0 && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
+        !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"))) return TRUE;
+    char *exe_name = NULL;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (proc) {
+        wchar_t exe[MAX_PATH * 2]; DWORD el = MAX_PATH * 2;
+        if (QueryFullProcessImageNameW(proc, 0, exe, &el) && el > 0) {
+            const wchar_t *base = exe;
+            for (DWORD i = 0; i < el; i++) if (exe[i] == L'\\' || exe[i] == L'/') base = exe + i + 1;
+            exe_name = hx_wide_to_utf8(base); hx_clean_tsv(exe_name);
+        }
+        CloseHandle(proc);
+    }
+    if (!exe_name || !exe_name[0]) { free(exe_name); return TRUE; }
+    wchar_t tw[512] = { 0 }; (void)GetWindowTextW(hwnd, tw, 512);
+    char *title = tw[0] ? hx_wide_to_utf8(tw) : NULL; hx_clean_tsv(title);
+    char line[2048];
+    int n = snprintf(line, sizeof(line), "%llu\t%lu\t%s\t%s\t%s\n",
+                     (unsigned long long)(uintptr_t)hwnd, (unsigned long)pid, exe_name, exe_name, title ? title : "");
+    free(exe_name); free(title);
+    if (n <= 0 || (size_t)n >= sizeof(line)) return TRUE;
+    if ((uint64_t)n > c->cap - c->written) return FALSE;
+    memcpy(c->out + c->written, line, (size_t)n);
+    c->written += (uint64_t)n;
+    return TRUE;
+}
+
+uint64_t hex_mac_cast_list_targets(uint8_t *out, uint64_t out_cap) {
+    if (!out || !out_cap) return 0u;
+    HxWinListCtx c = { out, out_cap, 0u, GetCurrentProcessId(), GetShellWindow(), GetDesktopWindow() };
+    EnumWindows(hx_enum_cast_cb, (LPARAM)&c);
+    return c.written;
+}
+
+uint64_t hex_mac_win_cast_raise_hwnd(uint64_t wid) {
+    HWND hwnd = (HWND)(uintptr_t)wid;
+    if (!hwnd || !IsWindow(hwnd)) return 0u;
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    return SetForegroundWindow(hwnd) ? 1u : 0u;
+}
+
 uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h,
                                     uint64_t format_jpeg, uint64_t jpeg_quality, uint64_t scale_1x,
                                     uint64_t copy_clip, const uint8_t *out_path, uint64_t out_len) {

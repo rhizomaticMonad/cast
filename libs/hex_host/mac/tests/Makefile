@@ -14,7 +14,7 @@ ch_headers := $(addprefix $(mac)/capture_history_,types.h media.h draw.h inspect
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/shot_editor_tests $(cache)/capture_history_tests $(cache)/picker_options_tests $(cache)/rec_hud_tests $(cache)/rec_hud_placement_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/thumb_display_tests $(cache)/shot_pin_tests $(cache)/rec_editor_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests $(cache)/screen_rec_tests $(cache)/rec_export_tests $(cache)/screen_capture_tests $(cache)/symbolic_hotkeys_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/shot_editor_tests $(cache)/capture_history_tests $(cache)/picker_options_tests $(cache)/rec_hud_tests $(cache)/rec_hud_placement_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/thumb_display_tests $(cache)/shot_pin_tests $(cache)/rec_editor_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests $(cache)/screen_rec_tests $(cache)/rec_export_tests $(cache)/screen_capture_tests $(cache)/symbolic_hotkeys_tests $(cache)/cast_host_tests
 	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
@@ -44,6 +44,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/rec_export_tests
 	$(cache)/screen_capture_tests
 	$(cache)/symbolic_hotkeys_tests
+	$(cache)/cast_host_tests
 
 $(cache)/host_mac_tests: $(objects) $(archives)
 	clang $(san) $^ -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o $@
@@ -119,6 +120,9 @@ $(cache)/screen_rec_tests: $(mac)/tests/screen_rec_tests.m $(mac)/tests/screen_r
 
 $(cache)/symbolic_hotkeys_tests: $(mac)/tests/symbolic_hotkeys_tests.m $(mac)/symbolic_hotkeys_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_SHK_TEST_ONLY $(mac)/tests/symbolic_hotkeys_tests.m -framework Foundation -o $@
+
+$(cache)/cast_host_tests: $(mac)/tests/cast_host_tests.m $(mac)/cast_mac.m $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/cast_host_tests.m $(mac)/cast_mac.m -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework Foundation -framework IOKit -o $@
 
 $(cache)/perf_host_tests: $(mac)/tests/perf_host_tests.m $(mac)/hotkey_mac.m $(mac)/cleanup_mac.m $(mac)/audio_mac.m $(mac)/screen_rec_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/perf_host_tests.m -framework AVFoundation -framework ApplicationServices -framework AudioToolbox -framework Carbon -framework CoreAudio -framework CoreML -framework Foundation -framework IOKit -o $@

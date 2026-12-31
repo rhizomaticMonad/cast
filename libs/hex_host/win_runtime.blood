@@ -246,7 +246,12 @@ pub fn win_activate_bundle(bundle: [u8]) -> u64 {
 
 @target(os: "windows")
 @export("hex_mac_cast_raise_window")
-pub fn win_cast_raise_window(_pid: i64, _wid: u64, bundle: [u8]) -> u64 {
+pub fn win_cast_raise_window(_pid: i64, wid: u64, bundle: [u8]) -> u64 {
+    if wid != 0u64 {
+        provide { WinShim } {
+            if WinShim.cast_raise_hwnd(wid) != 0u64 { return 1 }
+        }
+    }
     if bundle.is_empty() { return 0 }
     win_activate_bundle(bundle)
 }
@@ -254,8 +259,9 @@ pub fn win_cast_raise_window(_pid: i64, _wid: u64, bundle: [u8]) -> u64 {
 @target(os: "windows")
 @export("hex_mac_cast_power_state")
 pub fn win_cast_power_state(mut out_idle_ms: [u64]) -> u64 {
-    if !out_idle_ms.is_empty() { out_idle_ms[0] = 0u64 }
-    0
+    provide { WinShim } {
+        WinShim.cast_power_state(mut out_idle_ms)
+    }
 }
 
 // ---- Autostart (HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BloodHex) ----

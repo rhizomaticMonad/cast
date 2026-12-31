@@ -24,6 +24,10 @@ pub fn linux_cast_power_state(mut out_idle_ms: [u64]) -> u64 {
     0
 }
 
+@target(os: "linux")
+@export("hex_mac_cast_list_targets")
+pub fn linux_cast_list_targets(mut _out: [u8]) -> u64 { 0 }
+
 // ---- Async Vision OCR & prewarm (macOS-only; Linux uses synchronous tesseract in linux_ui.blood) ----
 
 @target(os: "linux")

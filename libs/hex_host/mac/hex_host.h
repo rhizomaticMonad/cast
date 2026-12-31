@@ -117,7 +117,7 @@ uint64_t hex_mac_hotkey_set_wake_filter(
 uint64_t hex_mac_hotkey_set_swallow_chords(
     uint64_t handle,
     uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7,
-    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14
+    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14, uint64_t c15
 );
 uint64_t hex_mac_hotkey_reset_caps_lock(uint64_t handle);
 uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits);
@@ -258,6 +258,7 @@ uint64_t hex_mac_screen_cap_request_auth(void);
 uint64_t hex_mac_screen_list_windows(uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_cast_raise_window(int64_t pid, uint64_t wid, const uint8_t *bundle, uint64_t bundle_len);
 uint64_t hex_mac_cast_power_state(uint64_t *out_idle_ms, uint64_t out_cap);
+uint64_t hex_mac_cast_list_targets(uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t format_jpeg, uint64_t jpeg_quality, uint64_t scale_1x, uint64_t copy_clip, const uint8_t *out_path, uint64_t out_len);
 uint64_t hex_mac_screen_capture_set_style(uint64_t hide_desktop_icons, uint64_t window_wallpaper, uint64_t window_padding, uint64_t window_shadow);
 uint64_t hex_mac_screen_ocr_area(uint64_t display_or_wid, double x, double y, double w, double h, uint8_t *out, uint64_t out_cap, uint64_t *status_out, uint64_t status_cap);
