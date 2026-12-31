@@ -1,0 +1,360 @@
+/// Pure rolling analytics (`Today | 7d | 30d | All`) and calm period deltas for Cast.
+/// Zero `hex_host` or `.Net` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum CastRange {
+    Today
+    Days7
+    Days30
+    All
+}
+
+@derive(Copy, Eq, Show)
+priv enum CastDeltaKind {
+    None
+    New
+    Value
+}
+
+@derive(Copy)
+priv struct CastDelta {
+    kind: CastDeltaKind = CastDeltaKind.None
+    diff_i64: i64 = 0i64
+    pct_i32: i32 = 0i32
+}
+
+priv struct CastSummonRow {
+    id: i64 = 0i64
+    created_ms: u64 = 0u64
+    day_ymd: u32 = 0u32
+    app_name: str = ""
+    bundle_id: str = ""
+    spoken: str = ""
+    midword: bool = false
+    elapsed_ms: u64 = 0u64
+}
+
+priv struct CastBar {
+    label: str = ""
+    focus_ms: u64 = 0u64
+    casts: u64 = 0u64
+    is_current: bool = false
+}
+
+priv struct CastAppRow {
+    app_name: str = ""
+    focus_ms: u64 = 0u64
+    casts: u64 = 0u64
+    share_pct: u64 = 0u64
+    is_live: bool = false
+}
+
+priv struct CastTimelineRow {
+    is_cast: bool = false
+    ts_ms: u64 = 0u64
+    app_name: str = ""
+    detail: str = ""
+    badge: str = ""
+    midword: bool = false
+}
+
+priv struct CastAnalytics {
+    range: CastRange = CastRange.Today
+    compare_label: str = "vs yesterday"
+    total_focus_ms: u64 = 0u64
+    total_sessions: u64 = 0u64
+    total_casts: u64 = 0u64
+    total_midword: u64 = 0u64
+    avg_session_ms: u64 = 0u64
+    avg_snap_ms: u64 = 0u64
+    fastest_snap_ms: u64 = 0u64
+    unique_apps: u64 = 0u64
+    focus_delta: CastDelta = CastDelta {}
+    cast_delta: CastDelta = CastDelta {}
+    bars: Vec<CastBar> = []
+    bar_max_ms: u64 = 1u64
+    apps: Vec<CastAppRow> = []
+    timeline: Vec<CastTimelineRow> = []
+}
+
+priv fn cast_compute_delta(cur: u64, prev: u64, min_prev: u64) -> CastDelta {
+    if prev == 0u64 && cur == 0u64 { return CastDelta {} }
+    if prev == 0u64 { return CastDelta { kind: .New, diff_i64: cur.to_i64() } }
+    let diff = cur.to_i64() - prev.to_i64()
+    if prev < min_prev {
+        return CastDelta { kind: .Value, diff_i64: diff }
+    }
+    let raw_pct = (diff * 100i64) / prev.to_i64()
+    let pct = if raw_pct > 999i64 { 999i32 } else if raw_pct < -999i64 { -999i32 } else { raw_pct.to_i32() }
+    CastDelta { kind: .Value, diff_i64: diff, pct_i32: pct }
+}
+
+priv fn cast_fmt_dur(ms: u64) -> str {
+    if ms < 1000u64 { return "0s" }
+    let s = ms / 1000u64
+    if s < 60u64 { return "${s}s" }
+    let m = s / 60u64
+    if m < 60u64 { return "${m}m" }
+    let h = m / 60u64
+    let rm = m % 60u64
+    if rm == 0u64 { return "${h}h" }
+    "${h}h ${rm}m"
+}
+
+priv fn cast_fmt_ms(ms: u64) -> str {
+    if ms == 0u64 { return "-" }
+    if ms < 1000u64 { return "${ms}ms" }
+    let whole = ms / 1000u64
+    let hund = (ms % 1000u64) / 10u64
+    if hund < 10u64 { return "${whole}.0${hund}s" }
+    "${whole}.${hund}s"
+}
+
+priv fn cast_fmt_ago(now_ms: u64, ts_ms: u64) -> str {
+    if ts_ms == 0u64 || now_ms <= ts_ms { return "now" }
+    let s = (now_ms - ts_ms) / 1000u64
+    if s < 60u64 { return "${s}s ago" }
+    let m = s / 60u64
+    if m < 60u64 { return "${m}m ago" }
+    let h = m / 60u64
+    if h < 24u64 { return "${h}h ago" }
+    "${h / 24u64}d ago"
+}
+
+priv fn cast_fmt_delta_focus(d: CastDelta, prev_ms: u64) -> str {
+    match d.kind {
+        .None => ""
+        .New => "new"
+        .Value => {
+            if prev_ms >= 900_000u64 && d.pct_i32 >= -300i32 && d.pct_i32 <= 300i32 {
+                if d.diff_i64 > -60_000i64 && d.diff_i64 < 60_000i64 { return "0%" }
+                if d.pct_i32 > 0i32 { "+${d.pct_i32}%" } else { "${d.pct_i32}%" }
+            } else {
+                let abs_ms: u64 = if d.diff_i64 < 0i64 { (-d.diff_i64).to_u64() } else { d.diff_i64.to_u64() }
+                let body = cast_fmt_dur(abs_ms)
+                if d.diff_i64 < 0i64 { "-${body}" } else { "+${body}" }
+            }
+        }
+    }
+}
+
+priv fn cast_fmt_delta_count(d: CastDelta, prev: u64) -> str {
+    match d.kind {
+        .None => ""
+        .New => "new"
+        .Value => {
+            if prev >= 5u64 && d.pct_i32 >= -300i32 && d.pct_i32 <= 300i32 {
+                if d.pct_i32 > 0i32 { "+${d.pct_i32}%" } else { "${d.pct_i32}%" }
+            } else if d.diff_i64 > 0i64 {
+                "+${d.diff_i64}"
+            } else {
+                "${d.diff_i64}"
+            }
+        }
+    }
+}
+
+priv fn cast_add_app_row(mut rows: Vec<CastAppRow>, app_name: str, focus_ms: u64, casts: u64, is_live: bool) {
+    let low = cast_lower_ascii(app_name)
+    for i in 0u64..rows.len() {
+        if cast_lower_ascii(rows[i].app_name) == low {
+            rows[i].focus_ms += focus_ms
+            rows[i].casts += casts
+            if is_live { rows[i].is_live = true }
+            return
+        }
+    }
+    rows.push(CastAppRow { app_name: app_name.clone(), focus_ms, casts, is_live })
+}
+
+priv fn cast_build_analytics(
+    range: CastRange,
+    summons: [CastSummonRow],
+    sessions: [CastFocusSession],
+    active: CastFocusTracker,
+    now_ms: u64,
+    tz_offset_secs: i64,
+    sort_by_casts: bool,
+    timeline_filter: u8,
+) -> CastAnalytics {
+    let today = cast_ymd_from_epoch_ms(now_ms, tz_offset_secs)
+    let cur_lo: u32 = match range {
+        .Today => today
+        .Days7 => cast_shift_ymd(today, -6i64)
+        .Days30 => cast_shift_ymd(today, -29i64)
+        .All => 0u32
+    }
+    let prev_lo: u32 = match range {
+        .Today => cast_shift_ymd(today, -1i64)
+        .Days7 => cast_shift_ymd(today, -13i64)
+        .Days30 => cast_shift_ymd(today, -59i64)
+        .All => 0u32
+    }
+    let prev_hi: u32 = match range {
+        .Today => cast_shift_ymd(today, -1i64)
+        .Days7 => cast_shift_ymd(today, -7i64)
+        .Days30 => cast_shift_ymd(today, -30i64)
+        .All => 0u32
+    }
+    let cmp_lbl = match range {
+        .Today => "vs yesterday"
+        .Days7 => "vs prev 7d"
+        .Days30 => "vs prev 30d"
+        .All => "all time"
+    }
+
+    let bars: Vec<CastBar> = []
+    if range is .Today {
+        let cur_h = cast_hour_from_epoch_ms(now_ms, tz_offset_secs)
+        for h in 0u64..24u64 {
+            let lbl = if h == 0u64 { "12a" } else if h == 6u64 { "6a" } else if h == 12u64 { "12p" } else if h == 18u64 { "6p" } else { "" }
+            bars.push(CastBar { label: lbl, is_current: h == cur_h })
+        }
+    } else {
+        let count: i64 = if range is .Days7 { 7i64 } else { 14i64 }
+        for i in 0i64..count {
+            let d_ymd = cast_shift_ymd(today, -(count - 1i64 - i))
+            let dd = d_ymd % 100u32
+            let lbl = if i == count - 1i64 { "Today" } else if count <= 7i64 || i % 3i64 == 0i64 { "${dd}" } else { "" }
+            bars.push(CastBar { label: lbl, is_current: d_ymd == today })
+        }
+    }
+
+    let cur_focus: u64 = 0u64
+    let prev_focus: u64 = 0u64
+    let cur_sess: u64 = 0u64
+    let cur_casts: u64 = 0u64
+    let prev_casts: u64 = 0u64
+    let cur_mid: u64 = 0u64
+    let snap_sum: u64 = 0u64
+    let snap_cnt: u64 = 0u64
+    let fast_ms: u64 = 0u64
+    let app_rows: Vec<CastAppRow> = []
+    let timeline: Vec<CastTimelineRow> = []
+
+    for s in sessions {
+        let in_cur = (range is .All) || (s.day_ymd >= cur_lo && s.day_ymd <= today)
+        let in_prev = !(range is .All) && s.day_ymd >= prev_lo && s.day_ymd <= prev_hi
+        if in_cur {
+            cur_focus += s.duration_ms
+            cur_sess += 1u64
+            cast_add_app_row(mut app_rows, s.app_name, s.duration_ms, 0u64, false)
+            if range is .Today {
+                let hr = cast_hour_from_epoch_ms(s.start_ms, tz_offset_secs)
+                if hr < bars.len() { bars[hr].focus_ms += s.duration_ms }
+            } else {
+                let span = bars.len().to_i64()
+                for bi in 0i64..span {
+                    if cast_shift_ymd(today, -(span - 1i64 - bi)) == s.day_ymd {
+                        bars[bi.to_u64()].focus_ms += s.duration_ms
+                        break
+                    }
+                }
+            }
+            if timeline_filter != 1u8 {
+                let bdg = if s.via_cast { "cast" } else { "focus" }
+                timeline.push(CastTimelineRow { is_cast: false, ts_ms: s.end_ms, app_name: s.app_name.clone(), detail: cast_fmt_dur(s.duration_ms), badge: bdg })
+            }
+        } else if in_prev {
+            prev_focus += s.duration_ms
+        }
+    }
+
+    for sm in summons {
+        let in_cur = (range is .All) || (sm.day_ymd >= cur_lo && sm.day_ymd <= today)
+        let in_prev = !(range is .All) && sm.day_ymd >= prev_lo && sm.day_ymd <= prev_hi
+        if in_cur {
+            cur_casts += 1u64
+            if sm.midword { cur_mid += 1u64 }
+            if sm.elapsed_ms > 0u64 {
+                snap_sum += sm.elapsed_ms
+                snap_cnt += 1u64
+                if fast_ms == 0u64 || sm.elapsed_ms < fast_ms { fast_ms = sm.elapsed_ms }
+            }
+            cast_add_app_row(mut app_rows, sm.app_name, 0u64, 1u64, false)
+            if timeline_filter != 2u8 {
+                let bdg = if sm.midword { "mid-word" } else { "release" }
+                timeline.push(CastTimelineRow { is_cast: true, ts_ms: sm.created_ms, app_name: sm.app_name.clone(), detail: "\"${sm.spoken}\"", badge: bdg, midword: sm.midword })
+            }
+        } else if in_prev {
+            prev_casts += 1u64
+        }
+    }
+
+    // Fold live active session into Today/All views without writing to SQLite
+    if active.state == .Tracking && !active.app_name.is_empty() && active.active_ms > 0u64 {
+        cur_focus += active.active_ms
+        cast_add_app_row(mut app_rows, active.app_name, active.active_ms, 0u64, true)
+        if range is .Today {
+            let hr = cast_hour_from_epoch_ms(now_ms, tz_offset_secs)
+            if hr < bars.len() { bars[hr].focus_ms += active.active_ms }
+        } else if !bars.is_empty() {
+            bars[bars.len() - 1u64].focus_ms += active.active_ms
+        }
+    }
+
+    let bar_max: u64 = 1u64
+    for b in bars {
+        if b.focus_ms > bar_max { bar_max = b.focus_ms }
+    }
+
+    for i in 0u64..app_rows.len() {
+        app_rows[i].share_pct = if cur_focus > 0u64 { (app_rows[i].focus_ms * 100u64) / cur_focus } else { 0u64 }
+    }
+    let an = app_rows.len()
+    for i in 0u64..an {
+        let best = i
+        for j in (i + 1u64)..an {
+            let better = if sort_by_casts {
+                app_rows[j].casts > app_rows[best].casts
+                    || (app_rows[j].casts == app_rows[best].casts && app_rows[j].focus_ms > app_rows[best].focus_ms)
+            } else {
+                app_rows[j].focus_ms > app_rows[best].focus_ms
+                    || (app_rows[j].focus_ms == app_rows[best].focus_ms && app_rows[j].casts > app_rows[best].casts)
+            }
+            if better { best = j }
+        }
+        if best != i {
+            let tmp = app_rows[i].clone()
+            app_rows[i] = app_rows[best].clone()
+            app_rows[best] = move tmp
+        }
+    }
+
+    // Sort timeline newest-first and cap at 20 rows
+    let tn = timeline.len()
+    for i in 0u64..tn {
+        let best = i
+        for j in (i + 1u64)..tn {
+            if timeline[j].ts_ms > timeline[best].ts_ms { best = j }
+        }
+        if best != i {
+            let tmp = timeline[i].clone()
+            timeline[i] = timeline[best].clone()
+            timeline[best] = move tmp
+        }
+    }
+    let capped_tl: Vec<CastTimelineRow> = []
+    let tlim = if timeline.len() > 20u64 { 20u64 } else { timeline.len() }
+    for i in 0u64..tlim { capped_tl.push(timeline[i].clone()) }
+
+    CastAnalytics {
+        range,
+        compare_label: cmp_lbl,
+        total_focus_ms: cur_focus,
+        total_sessions: cur_sess,
+        total_casts: cur_casts,
+        total_midword: cur_mid,
+        avg_session_ms: if cur_sess > 0u64 { cur_focus / cur_sess } else { 0u64 },
+        avg_snap_ms: if snap_cnt > 0u64 { snap_sum / snap_cnt } else { 0u64 },
+        fastest_snap_ms: fast_ms,
+        unique_apps: app_rows.len(),
+        focus_delta: if range is .All { CastDelta {} } else { cast_compute_delta(cur_focus, prev_focus, 900_000u64) },
+        cast_delta: if range is .All { CastDelta {} } else { cast_compute_delta(cur_casts, prev_casts, 5u64) },
+        bars,
+        bar_max_ms: bar_max,
+        apps: app_rows,
+        timeline: capped_tl,
+    }
+}

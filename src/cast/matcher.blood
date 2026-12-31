@@ -1,0 +1,525 @@
+/// Pure cohort-collapse app and window matcher for Cast.
+/// Parses `hex_mac_screen_list_windows` 8-column TSV (`wid\tpid\tx\ty\tw\th\towner\ttitle`).
+/// Zero `hex_host` or `.Net` imports.
+namespace hex
+
+priv const CAST_KIND_APP: i32 = 0i32
+priv const CAST_KIND_WINDOW: i32 = 1i32
+
+priv struct CastTarget {
+    kind: i32 = 0i32
+    pid: i64 = 0i64
+    wid: u64 = 0u64
+    app_name: str = ""
+    title: str = ""
+    bundle_id: str = ""
+    keys: Vec<str> = []
+}
+
+priv struct CastMatch {
+    matched: bool = false
+    midword: bool = false
+    target: CastTarget = CastTarget {}
+    remaining: u64 = 0u64
+    top_label: str = ""
+    reason: str = ""
+}
+
+priv fn cast_target_clone(t: CastTarget) -> CastTarget {
+    let ks: Vec<str> = []
+    for k in t.keys { ks.push(k.clone()) }
+    CastTarget {
+        kind: t.kind,
+        pid: t.pid,
+        wid: t.wid,
+        app_name: t.app_name.clone(),
+        title: t.title.clone(),
+        bundle_id: t.bundle_id.clone(),
+        keys: ks,
+    }
+}
+
+priv fn cast_target_label(t: CastTarget) -> str {
+    if t.kind == CAST_KIND_WINDOW && !t.title.is_empty() && cast_lower_ascii(t.title) != cast_lower_ascii(t.app_name) {
+        return "${t.app_name} - ${t.title}"
+    }
+    t.app_name.clone()
+}
+
+priv fn cast_is_alnum(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn cast_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn cast_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn cast_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(cast_lower_byte(s.byte(i)))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn cast_compact(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = cast_lower_byte(s.byte(i))
+        if cast_is_alnum(b) { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn cast_tokens(s: str) -> Vec<str> {
+    let res: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = cast_lower_byte(s.byte(i))
+        if cast_is_alnum(b) {
+            cur.push_byte(b)
+        } else if !cur.is_empty() {
+            let tok = std.text.from_utf8_lossy(cur.view_of())
+            if !tok.is_empty() { res.push(tok) }
+            cur.clear()
+        }
+    }
+    if !cur.is_empty() {
+        let tok = std.text.from_utf8_lossy(cur.view_of())
+        if !tok.is_empty() { res.push(tok) }
+    }
+    res
+}
+
+priv fn cast_is_trim_punct(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        || b == 46u8 || b == 44u8 || b == 33u8 || b == 63u8
+        || b == 58u8 || b == 59u8 || b == 34u8 || b == 39u8
+        || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8
+        || b == 123u8 || b == 125u8 || b == 45u8
+}
+
+priv fn cast_trim_punct(s: str) -> str {
+    let lo: u64 = 0u64
+    let hi: u64 = s.len()
+    while lo < hi && cast_is_trim_punct(s.byte(lo)) { lo += 1u64 }
+    while hi > lo && cast_is_trim_punct(s.byte(hi - 1u64)) { hi -= 1u64 }
+    if lo == 0u64 && hi == s.len() { return s.clone() }
+    s[lo..hi].clone()
+}
+
+priv fn cast_push_unique(mut ks: Vec<str>, k: str) {
+    if k.is_empty() { return }
+    for existing in ks {
+        if existing == k { return }
+    }
+    ks.push(k.clone())
+}
+
+priv fn cast_is_self_app(lower: str) -> bool {
+    lower == "blood hex" || lower == "blood hex dev" || lower == "hex" || lower == "cast"
+        || lower == "window server" || lower == "windowserver" || lower == "dock"
+        || lower == "control center" || lower == "notification center"
+}
+
+priv fn cast_add_aliases(lower: str, mut ks: Vec<str>) {
+    if lower == "google chrome" {
+        cast_push_unique(mut ks, "chrome")
+        cast_push_unique(mut ks, "googlechrome")
+    } else if lower == "microsoft word" {
+        cast_push_unique(mut ks, "word")
+        cast_push_unique(mut ks, "msword")
+    } else if lower.starts_with("adobe photoshop") {
+        cast_push_unique(mut ks, "photoshop")
+    } else if lower.starts_with("adobe after effects") {
+        cast_push_unique(mut ks, "aftereffects")
+    } else if lower.starts_with("adobe premiere pro") {
+        cast_push_unique(mut ks, "premiere")
+        cast_push_unique(mut ks, "premierepro")
+    } else if lower == "system settings" {
+        cast_push_unique(mut ks, "settings")
+        cast_push_unique(mut ks, "preferences")
+        cast_push_unique(mut ks, "systempreferences")
+    } else if lower == "messages" {
+        cast_push_unique(mut ks, "imessage")
+    } else if lower == "visual studio code" {
+        cast_push_unique(mut ks, "vscode")
+        cast_push_unique(mut ks, "code")
+    } else if lower == "voice memos" {
+        cast_push_unique(mut ks, "voicememo")
+    } else if lower == "activity monitor" {
+        cast_push_unique(mut ks, "activity")
+    }
+}
+
+priv fn cast_keys_for_app(name: str) -> Vec<str> {
+    let lower = cast_lower_ascii(name)
+    let ks: Vec<str> = []
+    cast_push_unique(mut ks, cast_compact(name))
+    cast_add_aliases(lower, mut ks)
+    let ws = cast_tokens(name)
+    if ws.len() > 1u64 && ws[0] == "adobe" {
+        let joined = ""
+        for i in 1u64..ws.len() {
+            let w = ws[i]
+            let is_year = w.len() == 4u64
+                && cast_is_digit(w.byte(0)) && cast_is_digit(w.byte(1))
+                && cast_is_digit(w.byte(2)) && cast_is_digit(w.byte(3))
+            if !is_year { joined.push(w) }
+        }
+        cast_push_unique(mut ks, joined)
+    }
+    ks
+}
+
+priv fn cast_is_stopword2(p: str) -> bool {
+    if p.len() != 2u64 { return false }
+    p == "an" || p == "as" || p == "at" || p == "be" || p == "by" || p == "do" || p == "go"
+        || p == "ha" || p == "he" || p == "hi" || p == "if" || p == "in" || p == "is" || p == "it"
+        || p == "me" || p == "my" || p == "no" || p == "of" || p == "oh" || p == "ok" || p == "on"
+        || p == "or" || p == "so" || p == "to" || p == "uh" || p == "um" || p == "up" || p == "us"
+        || p == "we" || p == "ah" || p == "eh" || p == "er" || p == "ch" || p == "sh" || p == "th"
+        || p == "wh" || p == "st" || p == "pr" || p == "tr" || p == "co" || p == "ca" || p == "ma"
+        || p == "di" || p == "re" || p == "se"
+        || p == "im" || p == "ye" || p == "yo" || p == "am" || p == "en" || p == "la" || p == "sp"
+}
+
+priv fn cast_strip_verb(lower: str) -> str {
+    let verbs = ["switch to ", "go to ", "open ", "focus ", "show ", "launch ", "cast ", "hey "]
+    for v in verbs {
+        if lower.starts_with(v) && lower.len() > v.len() {
+            let rest = cast_trim_punct(lower[v.len()..lower.len()].clone())
+            if !rest.is_empty() { return rest }
+        }
+    }
+    lower.clone()
+}
+
+priv fn cast_normalize_input(raw: str, targets: [CastTarget]) -> (str, str) {
+    let lower = cast_lower_ascii(cast_trim_punct(raw))
+    if lower.is_empty() { return ("", "") }
+    let raw_c = cast_compact(lower)
+    let raw_hit = false
+    if raw_c.len() >= 2u64 {
+        for t in targets {
+            if t.kind != CAST_KIND_APP { continue }
+            for k in t.keys {
+                if k.starts_with(raw_c) || k == raw_c {
+                    raw_hit = true
+                    break
+                }
+            }
+            if raw_hit { break }
+        }
+    }
+    let cleaned = if raw_hit { lower } else { cast_strip_verb(lower) }
+    (cleaned.clone(), cast_compact(cleaned))
+}
+
+priv fn cast_try_phonetic(p: str, from: str, to: str, mut out: Vec<str>) {
+    if p.starts_with(from) {
+        let mapped = "${to}${p[from.len()..p.len()]}"
+        cast_push_unique(mut out, mapped)
+    } else if from.starts_with(p) && p.len() >= 4u64 {
+        cast_push_unique(mut out, to)
+    }
+}
+
+priv fn cast_expanded_prefixes(p: str) -> Vec<str> {
+    let out: Vec<str> = [p.clone()]
+    if p.len() >= 3u64 {
+        cast_try_phonetic(p, "auntigrav", "antigrav", mut out)
+        cast_try_phonetic(p, "aunti", "anti", mut out)
+        cast_try_phonetic(p, "andigrav", "antigrav", mut out)
+        cast_try_phonetic(p, "absid", "obsid", mut out)
+        cast_try_phonetic(p, "ubsid", "obsid", mut out)
+        cast_try_phonetic(p, "gost", "ghost", mut out)
+        cast_try_phonetic(p, "gos", "ghos", mut out)
+        cast_try_phonetic(p, "saphar", "safar", mut out)
+        cast_try_phonetic(p, "sufar", "safar", mut out)
+        cast_try_phonetic(p, "opnco", "opencode", mut out)
+    }
+    out
+}
+
+priv fn cast_keys_match_any(keys: [str], prefixes: [str]) -> bool {
+    for k in keys {
+        for pref in prefixes {
+            if k.starts_with(pref) { return true }
+        }
+    }
+    false
+}
+
+priv fn cast_has_phonetic_twin(sole: CastTarget, p: str, targets: [CastTarget]) -> bool {
+    if p.len() != 2u64 { return false }
+    let b0 = p.byte(0)
+    let b1 = p.byte(1)
+    let alt0: u8 = if b0 == 99u8 { 107u8 } else if b0 == 107u8 { 99u8 } else if b0 == 102u8 { 112u8 } else if b0 == 112u8 { 102u8 } else { b0 }
+    for t in targets {
+        if t.kind != CAST_KIND_APP { continue }
+        if t.pid == sole.pid && t.app_name == sole.app_name { continue }
+        for k in t.keys {
+            if k.len() >= 2u64 && (k.byte(0) == b0 || k.byte(0) == alt0) && k.byte(1) == b1 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn cast_levenshtein(a: str, b: str) -> i64 {
+    let al = a.len()
+    let bl = b.len()
+    if al == 0u64 { return bl.to_i64() }
+    if bl == 0u64 { return al.to_i64() }
+    let prev: Vec<i64> = Vec.with_capacity<i64>(bl + 1u64)
+    let curr: Vec<i64> = Vec.with_capacity<i64>(bl + 1u64)
+    for j in 0u64..=bl {
+        prev.push(j.to_i64())
+        curr.push(0i64)
+    }
+    for i in 1u64..=al {
+        curr.items.set(0u64, i.to_i64())
+        let ai = a.byte(i - 1u64)
+        for j in 1u64..=bl {
+            let cost: i64 = if ai == b.byte(j - 1u64) { 0i64 } else { 1i64 }
+            let del = prev[j] + 1i64
+            let ins = curr[j - 1u64] + 1i64
+            let sub = prev[j - 1u64] + cost
+            let m = if del < ins { del } else { ins }
+            curr.items.set(j, if sub < m { sub } else { m })
+        }
+        for j in 0u64..=bl {
+            prev.items.set(j, curr[j])
+        }
+    }
+    prev[bl]
+}
+
+priv fn cast_parse_i64_or(s: str, fallback: i64) -> i64 {
+    std.num.parse_i64(s) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+priv fn cast_parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+/// Parses `hex_mac_screen_list_windows` 8-column TSV (`wid\tpid\tx\ty\tw\th\towner\ttitle`)
+/// into deduplicated app and open-window targets, skipping Hex/Cast self windows.
+priv fn cast_parse_windows_tsv(tsv: str) -> Vec<CastTarget> {
+    let out: Vec<CastTarget> = []
+    let seen_apps: Vec<str> = []
+    for line in tsv.lines() {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 8u64 { continue }
+        let wid = cast_parse_u64_or(cols[0], 0u64)
+        let pid = cast_parse_i64_or(cols[1], 0i64)
+        let owner = cols[6].trim().clone()
+        let title = cols[7].trim().clone()
+        if owner.is_empty() { continue }
+        let owner_low = cast_lower_ascii(owner)
+        if cast_is_self_app(owner_low) { continue }
+
+        let app_seen = for sa in seen_apps {
+            if sa == owner_low { break true }
+        } else {
+            false
+        }
+        if !app_seen {
+            seen_apps.push(owner_low.clone())
+            out.push(CastTarget {
+                kind: CAST_KIND_APP,
+                pid,
+                wid,
+                app_name: owner.clone(),
+                title: "",
+                bundle_id: "",
+                keys: cast_keys_for_app(owner),
+            })
+        }
+
+        let tc = cast_compact(title)
+        if tc.len() >= 3u64 && tc != cast_compact(owner) {
+            let wks: Vec<str> = [tc]
+            for tok in cast_tokens(title) {
+                if tok.len() >= 4u64 { cast_push_unique(mut wks, tok) }
+            }
+            out.push(CastTarget {
+                kind: CAST_KIND_WINDOW,
+                pid,
+                wid,
+                app_name: owner,
+                title,
+                bundle_id: "",
+                keys: wks,
+            })
+        }
+    }
+    out
+}
+
+priv fn cast_has_word_prefix(toks: [str], q: str) -> bool {
+    for t in toks {
+        if t.starts_with(q) { return true }
+    }
+    false
+}
+
+/// Evaluates an 80 ms streaming partial. Snaps mid-word the moment the cohort collapses to 1 target.
+priv fn cast_match_partial(targets: [CastTarget], spoken: str) -> CastMatch {
+    let (_cleaned, p) = cast_normalize_input(spoken, targets)
+    if p.is_empty() { return CastMatch {} }
+
+    if p.len() == 1u64 {
+        let count: u64 = 0u64
+        let first_lbl = ""
+        for t in targets {
+            if t.kind == CAST_KIND_APP && cast_keys_match_any(t.keys.view_of(), [p.clone()]) {
+                if count == 0u64 { first_lbl = t.app_name.clone() }
+                count += 1u64
+            }
+        }
+        return CastMatch { remaining: count, top_label: first_lbl }
+    }
+
+    let prefixes = cast_expanded_prefixes(p)
+    let app_matches: Vec<CastTarget> = []
+    let win_matches: Vec<CastTarget> = []
+    for t in targets {
+        if t.kind == CAST_KIND_APP {
+            if cast_keys_match_any(t.keys.view_of(), prefixes.view_of()) {
+                app_matches.push(cast_target_clone(t))
+            }
+        } else if p.len() >= 4u64 {
+            if cast_keys_match_any(t.keys.view_of(), prefixes.view_of()) {
+                win_matches.push(cast_target_clone(t))
+            }
+        }
+    }
+
+    let stop2 = p.len() == 2u64 && cast_is_stopword2(p)
+    if p.len() >= 2u64 && !stop2 && app_matches.len() == 1u64 {
+        let sole = cast_target_clone(app_matches[0])
+        let win_conflict = false
+        if p.len() >= 4u64 {
+            for w in win_matches {
+                if w.pid != sole.pid {
+                    win_conflict = true
+                    break
+                }
+            }
+        }
+        if !win_conflict {
+            if p.len() >= 3u64 {
+                return CastMatch { matched: true, midword: true, target: cast_target_clone(sole), remaining: 1u64, top_label: cast_target_label(sole), reason: "unique_prefix" }
+            }
+            if !cast_has_phonetic_twin(sole, p, targets) {
+                return CastMatch { matched: true, midword: true, target: cast_target_clone(sole), remaining: 1u64, top_label: cast_target_label(sole), reason: "unique_prefix_2" }
+            }
+        }
+    }
+
+    if p.len() >= 4u64 && app_matches.is_empty() && win_matches.len() == 1u64 {
+        let sole_w = cast_target_clone(win_matches[0])
+        return CastMatch { matched: true, midword: true, target: cast_target_clone(sole_w), remaining: 1u64, top_label: cast_target_label(sole_w), reason: "unique_window" }
+    }
+
+    let rem = app_matches.len() + win_matches.len()
+    let lbl = if !app_matches.is_empty() {
+        cast_target_label(app_matches[0])
+    } else if !win_matches.is_empty() {
+        cast_target_label(win_matches[0])
+    } else {
+        ""
+    }
+    CastMatch { matched: false, midword: false, remaining: rem, top_label: lbl }
+}
+
+/// Evaluates final transcript on key release using exact, prefix, fuzzy, and window-title scoring.
+priv fn cast_match_final(targets: [CastTarget], spoken: str) -> CastMatch {
+    let (cleaned, p) = cast_normalize_input(spoken, targets)
+    if p.len() < 2u64 { return CastMatch {} }
+    let stop2 = p.len() == 2u64 && cast_is_stopword2(p)
+    let qtoks = cast_tokens(cleaned)
+    let prefixes = cast_expanded_prefixes(p)
+
+    let best_score: i64 = 0i64
+    let best_rank: i64 = 9i64
+    let best_target: Option<CastTarget> = .None
+
+    for t in targets {
+        if t.kind == CAST_KIND_APP {
+            let score: i64 = 0i64
+            for k in t.keys {
+                let exact = false
+                let pref_hit = false
+                for pref in prefixes {
+                    if pref == k { exact = true }
+                    if k.starts_with(pref) { pref_hit = true }
+                }
+                if exact {
+                    if 1050i64 > score { score = 1050i64 }
+                } else if pref_hit && !stop2 {
+                    let extra: i64 = if k.len() > p.len() { (k.len() - p.len()).to_i64() } else { 0i64 }
+                    let pen: i64 = if extra < 30i64 { extra } else { 30i64 }
+                    let s = 900i64 - pen
+                    if s > score { score = s }
+                } else if p.len() >= 4u64 {
+                    let d = cast_levenshtein(p, k)
+                    let max_d: i64 = if p.len() >= 6u64 { 2i64 } else { 1i64 }
+                    if d <= max_d {
+                        let s = 800i64 - d * 70i64
+                        if s > score { score = s }
+                    }
+                }
+            }
+            if score >= 600i64 && (score > best_score || (score == best_score && 0i64 < best_rank)) {
+                best_score = score
+                best_rank = 0i64
+                best_target = .Some(cast_target_clone(t))
+            }
+        } else {
+            let score: i64 = 0i64
+            let tc = cast_compact(t.title)
+            if p == tc {
+                score = 960i64
+            } else if p.len() >= 3u64 && !qtoks.is_empty() {
+                let ttoks = cast_tokens(t.title)
+                let ctoks = cast_tokens("${t.app_name} ${t.title}")
+                let all_t = true
+                let all_c = true
+                for qt in qtoks {
+                    if !cast_has_word_prefix(ttoks.view_of(), qt) { all_t = false }
+                    if !cast_has_word_prefix(ctoks.view_of(), qt) { all_c = false }
+                }
+                if all_t {
+                    score = 870i64
+                } else if qtoks.len() >= 2u64 && all_c {
+                    score = 850i64
+                }
+            }
+            if score >= 600i64 && (score > best_score || (score == best_score && 1i64 < best_rank)) {
+                best_score = score
+                best_rank = 1i64
+                best_target = .Some(cast_target_clone(t))
+            }
+        }
+    }
+
+    match best_target {
+        .Some(bt) => CastMatch { matched: true, midword: false, target: cast_target_clone(bt), remaining: 1u64, top_label: cast_target_label(bt), reason: "final" }
+        .None => CastMatch {}
+    }
+}

@@ -1,0 +1,96 @@
+/// Pure unit tests for Cast matcher, focus duration tracker, rolling analytics, and SQLite store.
+namespace hex
+
+test "cast_parse_windows_tsv deduplicates apps, skips self, and keeps window titles" {
+    let tsv = "101\t42\t0\t0\t800\t600\tObsidian\tArchitecture Notes\n102\t42\t0\t0\t800\t600\tObsidian\tDaily Log\n200\t99\t0\t0\t500\t400\tBlood Hex Dev\tCompanion\n301\t55\t0\t0\t900\t700\tSafari\tSafari\n"
+    let targets = cast_parse_windows_tsv(tsv)
+    let apps: u64 = 0u64
+    let wins: u64 = 0u64
+    for t in targets {
+        if t.kind == CAST_KIND_APP {
+            assert t.app_name != "Blood Hex Dev"
+            apps += 1u64
+        } else {
+            wins += 1u64
+        }
+    }
+    assert apps == 2u64
+    assert wins == 2u64
+}
+
+test "cast_match_partial collapses cohort mid-word and respects stopwords" {
+    let tsv = "10\t1\t0\t0\t800\t600\tObsidian\tVault\n11\t2\t0\t0\t800\t600\tSafari\tDocs\n12\t3\t0\t0\t800\t600\tNotes\tScratch\n"
+    let targets = cast_parse_windows_tsv(tsv)
+    let m1 = cast_match_partial(targets.view_of(), "obs")
+    assert m1.matched && m1.midword && m1.target.app_name == "Obsidian"
+    let m2 = cast_match_partial(targets.view_of(), "no")
+    assert !m2.matched
+    let mf = cast_match_final(targets.view_of(), "subsidian")
+    assert mf.matched && !mf.midword && mf.target.app_name == "Obsidian"
+    let miss = cast_match_final(targets.view_of(), "unrelated phrase")
+    assert !miss.matched
+}
+
+test "cast_focus_step defaults to Summoned only, stops on switch, lid close, and idle backdate" {
+    let f = CastFocusTracker {}
+    let t0: u64 = 1_700_000_000_000u64
+    let ymd = cast_ymd_from_epoch_ms(t0, 0i64)
+
+    // Unsummoned switch stays Idle in Summoned mode.
+    assert cast_focus_step(mut f, "Safari", "com.apple.Safari", 0u64, 0u64, 300u32, t0, 0i64, CAST_SCOPE_SUMMONED) is .None
+    assert f.state == .Idle
+
+    // Cast summon starts Tracking immediately.
+    cast_focus_on_summon(mut f, "Obsidian", "md.obsidian", t0 + 1_000u64, ymd, CAST_SCOPE_SUMMONED)
+    assert f.state == .Tracking
+    assert cast_focus_step(mut f, "Obsidian", "md.obsidian", 0u64, 0u64, 300u32, t0 + 11_000u64, 0i64, CAST_SCOPE_SUMMONED) is .None
+    assert f.active_ms == 10_000u64
+
+    // Manual switch to Safari commits the Obsidian session and returns to Idle.
+    let closed = cast_focus_step(mut f, "Safari", "com.apple.Safari", 0u64, 0u64, 300u32, t0 + 16_000u64, 0i64, CAST_SCOPE_SUMMONED)
+    assert closed is .Some(s) && s.app_name == "Obsidian" && s.duration_ms == 15_000u64 && s.via_cast
+    assert f.state == .Idle
+
+    // Lid close stops active tracking cleanly.
+    cast_focus_on_summon(mut f, "Notes", "com.apple.Notes", t0 + 20_000u64, ymd, CAST_SCOPE_SUMMONED)
+    let lid_closed = cast_focus_step(mut f, "Notes", "com.apple.Notes", CAST_PAUSE_LID, 0u64, 300u32, t0 + 28_000u64, 0i64, CAST_SCOPE_SUMMONED)
+    assert lid_closed is .Some(s2) && s2.app_name == "Notes" && s2.end_reason == CAST_END_LID && s2.duration_ms == 8_000u64
+    assert f.state == .Paused
+
+    // Idle backdate clamps duration to last real input.
+    let f2 = CastFocusTracker {}
+    cast_focus_on_summon(mut f2, "Safari", "com.apple.Safari", t0, ymd, CAST_SCOPE_SUMMONED)
+    assert cast_focus_step(mut f2, "Safari", "com.apple.Safari", 0u64, 0u64, 60u32, t0 + 10_000u64, 0i64, CAST_SCOPE_SUMMONED) is .None
+    let idle_c = cast_focus_step(mut f2, "Safari", "com.apple.Safari", 0u64, 65_000u64, 60u32, t0 + 70_000u64, 0i64, CAST_SCOPE_SUMMONED)
+    assert idle_c is .Some(s3) && s3.end_reason == CAST_END_IDLE && s3.duration_ms == 5_000u64
+}
+
+test "cast SQLite schema, settings, crash recovery, and rolling analytics roundtrip" {
+    provide { std.sys.SystemFs } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let cfg = cast_load_settings(mut db)
+        assert cfg.enabled && cfg.focus_scope == CAST_SCOPE_SUMMONED && cfg.lock_immune_to_escape
+        cfg.focus_scope = CAST_SCOPE_ALL
+        cfg.idle_sec = 120u32
+        cast_save_settings(mut db, cfg)
+        let cfg2 = cast_load_settings(mut db)
+        assert cfg2.focus_scope == CAST_SCOPE_ALL && cfg2.idle_sec == 120u32
+
+        let now_ms: u64 = 1_760_000_000_000u64
+        let today = cast_ymd_from_epoch_ms(now_ms, 0i64)
+        let yest = cast_shift_ymd(today, -1i64)
+        cast_record_summon(mut db, now_ms - 5_000u64, today, "Obsidian", "md.obsidian", "obs", true, 420u64)
+        cast_record_summon(mut db, now_ms - 90_000_000u64, yest, "Safari", "com.apple.Safari", "saf", true, 500u64)
+        cast_save_live_checkpoint(mut db, CastFocusLive { start_ms: now_ms - 60_000u64, last_ms: now_ms - 10_000u64, active_ms: 50_000u64, day_ymd: today, app_name: "Obsidian", bundle_id: "md.obsidian", via_cast: true })
+        cast_recover_live_checkpoint(mut db)
+
+        let sums = cast_load_summons(mut db, yest)
+        let sess = cast_load_focus_sessions(mut db, yest)
+        assert sums.len() == 2u64
+        assert sess.len() == 1u64 && sess[0].end_reason == CAST_END_CRASH
+        let an = cast_build_analytics(.Today, sums.view_of(), sess.view_of(), CastFocusTracker {}, now_ms, 0i64, false, 0u8)
+        assert an.total_casts == 1u64 && an.total_midword == 1u64 && an.total_focus_ms == 50_000u64
+        assert an.focus_delta.kind == .New && an.fastest_snap_ms == 420u64
+    }
+}

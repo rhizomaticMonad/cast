@@ -1,0 +1,341 @@
+/// Pure focus duration tracker for Cast.
+/// Defaults to `CAST_SCOPE_SUMMONED`: starts when Cast summons an app and stops on manual app switch,
+/// lid close (no external display), screen sleep, system sleep, lock, session resign, or idle timeout.
+/// Zero `hex_host` or `.Net` imports.
+namespace hex
+
+priv const CAST_SCOPE_SUMMONED: i32 = 0i32
+priv const CAST_SCOPE_ALL: i32 = 1i32
+priv const CAST_SCOPE_OFF: i32 = 2i32
+
+priv const CAST_PAUSE_USER: u64 = 1u64
+priv const CAST_PAUSE_LID: u64 = 2u64
+priv const CAST_PAUSE_SCREEN_SLEEP: u64 = 4u64
+priv const CAST_PAUSE_LOCK: u64 = 8u64
+priv const CAST_PAUSE_RESIGNED: u64 = 16u64
+priv const CAST_PAUSE_IDLE: u64 = 32u64
+priv const CAST_PAUSE_SYSTEM_SLEEP: u64 = 64u64
+
+priv const CAST_END_SWITCH: i32 = 0i32
+priv const CAST_END_SLEEP: i32 = 1i32
+priv const CAST_END_SCREEN_SLEEP: i32 = 2i32
+priv const CAST_END_LOCK: i32 = 3i32
+priv const CAST_END_RESIGNED: i32 = 4i32
+priv const CAST_END_IDLE: i32 = 5i32
+priv const CAST_END_USER_PAUSE: i32 = 6i32
+priv const CAST_END_LID: i32 = 7i32
+priv const CAST_END_MIDNIGHT: i32 = 8i32
+priv const CAST_END_QUIT: i32 = 9i32
+priv const CAST_END_CRASH: i32 = 10i32
+
+priv const CAST_MIN_SESSION_MS: u64 = 2_000u64
+priv const CAST_COALESCE_GAP_MS: u64 = 3_000u64
+priv const CAST_FREEZE_STEP_MS: u64 = 15_000u64
+priv const CAST_CHECKPOINT_MS: u64 = 30_000u64
+
+@derive(Copy, Eq, Show)
+priv enum CastFocusState {
+    Off
+    Idle
+    Pending
+    Tracking
+    Paused
+}
+
+priv struct CastFocusSession {
+    start_ms: u64 = 0u64
+    end_ms: u64 = 0u64
+    duration_ms: u64 = 0u64
+    day_ymd: u32 = 0u32
+    app_name: str = ""
+    bundle_id: str = ""
+    via_cast: bool = false
+    end_reason: i32 = 0i32
+}
+
+priv struct CastFocusLive {
+    start_ms: u64 = 0u64
+    last_ms: u64 = 0u64
+    active_ms: u64 = 0u64
+    day_ymd: u32 = 0u32
+    app_name: str = ""
+    bundle_id: str = ""
+    via_cast: bool = false
+}
+
+priv struct CastFocusTracker {
+    state: CastFocusState = CastFocusState.Idle
+    pause_mask: u64 = 0u64
+    user_paused: bool = false
+    app_name: str = ""
+    bundle_id: str = ""
+    start_ms: u64 = 0u64
+    last_tick_ms: u64 = 0u64
+    active_ms: u64 = 0u64
+    day_ymd: u32 = 0u32
+    via_cast: bool = false
+    pending_app: str = ""
+    pending_until_ms: u64 = 0u64
+    last_committed_app: str = ""
+    last_committed_end_ms: u64 = 0u64
+    last_checkpoint_ms: u64 = 0u64
+}
+
+priv fn cast_sat_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+priv fn cast_ymd_from_epoch_ms(epoch_ms: u64, tz_offset_secs: i64) -> u32 {
+    let adj_s = (epoch_ms / 1000u64).to_i64() + tz_offset_secs
+    let adj_ms: u64 = if adj_s > 0i64 { adj_s.to_u64() * 1000u64 } else { 0u64 }
+    let (y, m, d) = civil_date_from_epoch_ms(adj_ms)
+    (y.to_u64() * 10_000u64 + m * 100u64 + d).to_u32()
+}
+
+priv fn cast_hour_from_epoch_ms(epoch_ms: u64, tz_offset_secs: i64) -> u64 {
+    let adj_s = (epoch_ms / 1000u64).to_i64() + tz_offset_secs
+    let rem = if adj_s >= 0i64 { adj_s % 86_400i64 } else { (86_400i64 + (adj_s % 86_400i64)) % 86_400i64 }
+    (rem / 3_600i64).to_u64()
+}
+
+priv fn cast_shift_ymd(ymd: u32, delta_days: i64) -> u32 {
+    let y = (ymd / 10_000u32).to_i64()
+    let m = ((ymd / 100u32) % 100u32).to_i64()
+    let d = (ymd % 100u32).to_i64()
+    let days = mmcp_days_from_civil(y, m, d) + delta_days
+    let ms: u64 = if days > 0i64 { days.to_u64() * 86_400_000u64 } else { 0u64 }
+    let (ny, nm, nd) = civil_date_from_epoch_ms(ms)
+    (ny.to_u64() * 10_000u64 + nm * 100u64 + nd).to_u32()
+}
+
+priv fn cast_pause_end_reason(mask: u64) -> i32 {
+    if (mask & CAST_PAUSE_SYSTEM_SLEEP) != 0u64 { return CAST_END_SLEEP }
+    if (mask & CAST_PAUSE_LID) != 0u64 { return CAST_END_LID }
+    if (mask & CAST_PAUSE_SCREEN_SLEEP) != 0u64 { return CAST_END_SCREEN_SLEEP }
+    if (mask & CAST_PAUSE_LOCK) != 0u64 { return CAST_END_LOCK }
+    if (mask & CAST_PAUSE_RESIGNED) != 0u64 { return CAST_END_RESIGNED }
+    if (mask & CAST_PAUSE_USER) != 0u64 { return CAST_END_USER_PAUSE }
+    if (mask & CAST_PAUSE_IDLE) != 0u64 { return CAST_END_IDLE }
+    CAST_END_SWITCH
+}
+
+priv fn cast_pause_label(mask: u64) -> str {
+    if (mask & CAST_PAUSE_SYSTEM_SLEEP) != 0u64 { return "Asleep" }
+    if (mask & CAST_PAUSE_LID) != 0u64 { return "Lid Closed" }
+    if (mask & CAST_PAUSE_SCREEN_SLEEP) != 0u64 { return "Screen Off" }
+    if (mask & CAST_PAUSE_LOCK) != 0u64 { return "Locked" }
+    if (mask & CAST_PAUSE_RESIGNED) != 0u64 { return "Switched User" }
+    if (mask & CAST_PAUSE_USER) != 0u64 { return "Paused" }
+    if (mask & CAST_PAUSE_IDLE) != 0u64 { return "Idle" }
+    ""
+}
+
+priv fn cast_finalize_open(mut f: CastFocusTracker, end_ms: u64, end_reason: i32) -> Option<CastFocusSession> {
+    if f.state != .Tracking && f.state != .Pending { return .None }
+    let dur = f.active_ms
+    let name = f.app_name.clone()
+    let bid = f.bundle_id.clone()
+    let start = f.start_ms
+    let ymd = f.day_ymd
+    let via = f.via_cast
+    f.active_ms = 0u64
+    f.start_ms = 0u64
+    if dur < CAST_MIN_SESSION_MS || name.is_empty() { return .None }
+    let _coalesced = cast_lower_ascii(f.last_committed_app) == cast_lower_ascii(name)
+        && f.last_committed_end_ms > 0u64
+        && cast_sat_sub(start, f.last_committed_end_ms) <= CAST_COALESCE_GAP_MS
+        && end_reason == CAST_END_SWITCH
+    f.last_committed_app = name.clone()
+    f.last_committed_end_ms = end_ms
+    .Some(CastFocusSession {
+        start_ms: start,
+        end_ms: if end_ms >= start { end_ms } else { start },
+        duration_ms: dur,
+        day_ymd: ymd,
+        app_name: name,
+        bundle_id: bid,
+        via_cast: via,
+        end_reason,
+    })
+}
+
+priv fn cast_start_segment(mut f: CastFocusTracker, app_name: str, bundle_id: str, now_ms: u64, day_ymd: u32, via_cast: bool) {
+    f.state = if via_cast { .Tracking } else { .Pending }
+    f.app_name = app_name.clone()
+    f.bundle_id = bundle_id.clone()
+    f.start_ms = now_ms
+    f.last_tick_ms = now_ms
+    f.active_ms = 0u64
+    f.day_ymd = day_ymd
+    f.via_cast = via_cast
+    f.last_checkpoint_ms = now_ms
+}
+
+priv fn cast_focus_on_summon(mut f: CastFocusTracker, app_name: str, bundle_id: str, now_ms: u64, day_ymd: u32, scope: i32) {
+    if scope == CAST_SCOPE_OFF || f.user_paused { return }
+    if f.state == .Paused { return }
+    f.pending_app = app_name.clone()
+    f.pending_until_ms = now_ms + 3_000u64
+    if f.state == .Idle && !app_name.is_empty() {
+        f.pending_app = ""
+        cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, true)
+    } else if (f.state == .Tracking || f.state == .Pending) && cast_lower_ascii(f.app_name) == cast_lower_ascii(app_name) {
+        f.via_cast = true
+        f.state = .Tracking
+        f.pending_app = ""
+    }
+}
+
+priv fn cast_focus_on_pause(mut f: CastFocusTracker, reason_mask: u64, eff_ms: u64) -> Option<CastFocusSession> {
+    f.pause_mask = reason_mask
+    if f.state == .Off { return .None }
+    if f.state == .Tracking || f.state == .Pending {
+        let dt = cast_sat_sub(eff_ms, f.last_tick_ms)
+        if reason_mask == CAST_PAUSE_IDLE {
+            let max_dur = cast_sat_sub(eff_ms, f.start_ms)
+            if f.active_ms > max_dur {
+                f.active_ms = max_dur
+            } else if dt <= CAST_FREEZE_STEP_MS {
+                f.active_ms += dt
+            }
+        } else if dt <= CAST_FREEZE_STEP_MS {
+            f.active_ms += dt
+        }
+    }
+    let closed = cast_finalize_open(mut f, eff_ms, cast_pause_end_reason(reason_mask))
+    f.state = .Paused
+    closed
+}
+
+priv fn cast_focus_step(
+    mut f: CastFocusTracker,
+    app_name: str,
+    bundle_id: str,
+    raw_pause_mask: u64,
+    idle_ms: u64,
+    idle_limit_sec: u32,
+    now_ms: u64,
+    tz_offset_secs: i64,
+    scope: i32,
+) -> Option<CastFocusSession> {
+    if scope == CAST_SCOPE_OFF {
+        let closed = cast_finalize_open(mut f, now_ms, CAST_END_SWITCH)
+        f.state = .Off
+        f.pause_mask = 0u64
+        return closed
+    }
+
+    let eff_mask = raw_pause_mask
+    if f.user_paused { eff_mask = eff_mask | CAST_PAUSE_USER }
+    if idle_limit_sec > 0u32 && idle_ms >= idle_limit_sec.to_u64() * 1000u64 {
+        eff_mask = eff_mask | CAST_PAUSE_IDLE
+    }
+
+    if eff_mask != 0u64 {
+        if f.state != .Paused {
+            let eff_end = if (eff_mask & CAST_PAUSE_IDLE) != 0u64 && idle_ms < now_ms { now_ms - idle_ms } else { now_ms }
+            return cast_focus_on_pause(mut f, eff_mask, eff_end)
+        }
+        f.pause_mask = eff_mask
+        return .None
+    }
+
+    let day_ymd = cast_ymd_from_epoch_ms(now_ms, tz_offset_secs)
+    let app_low = cast_lower_ascii(app_name)
+    let ignored = app_name.is_empty() || cast_is_self_app(app_low)
+        || app_low == "loginwindow" || app_low == "screensaverengine" || app_low == "securityagent"
+
+    if f.state == .Paused || f.state == .Off {
+        f.pause_mask = 0u64
+        if scope == CAST_SCOPE_SUMMONED || ignored {
+            f.state = .Idle
+            f.app_name = app_name.clone()
+            f.bundle_id = bundle_id.clone()
+            return .None
+        }
+        cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, false)
+        return .None
+    }
+
+    let matched_pending = !f.pending_app.is_empty()
+        && now_ms <= f.pending_until_ms
+        && cast_lower_ascii(f.pending_app) == app_low
+
+    if f.state == .Idle {
+        if ignored { return .None }
+        if matched_pending {
+            f.pending_app = ""
+            cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, true)
+        } else if scope == CAST_SCOPE_ALL {
+            cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, false)
+        } else {
+            f.app_name = app_name.clone()
+            f.bundle_id = bundle_id.clone()
+        }
+        return .None
+    }
+
+    // Tracking or Pending
+    let dt = cast_sat_sub(now_ms, f.last_tick_ms)
+    if dt > CAST_FREEZE_STEP_MS {
+        let closed = cast_finalize_open(mut f, f.last_tick_ms, CAST_END_SLEEP)
+        f.state = .Idle
+        f.app_name = app_name.clone()
+        f.bundle_id = bundle_id.clone()
+        return closed
+    }
+
+    let same_app = !app_low.is_empty() && cast_lower_ascii(f.app_name) == app_low
+    if same_app {
+        f.active_ms += dt
+        f.last_tick_ms = now_ms
+        if f.state == .Pending && f.active_ms >= CAST_MIN_SESSION_MS {
+            f.state = .Tracking
+        }
+        if f.day_ymd > 0u32 && day_ymd != f.day_ymd {
+            let keep_name = f.app_name.clone()
+            let keep_bid = f.bundle_id.clone()
+            let keep_via = f.via_cast
+            let closed = cast_finalize_open(mut f, now_ms, CAST_END_MIDNIGHT)
+            cast_start_segment(mut f, keep_name, keep_bid, now_ms, day_ymd, keep_via)
+            return closed
+        }
+        return .None
+    }
+
+    // App changed
+    f.active_ms += dt
+    let closed = cast_finalize_open(mut f, now_ms, CAST_END_SWITCH)
+    if ignored {
+        f.state = .Idle
+        f.app_name = ""
+        f.bundle_id = ""
+        return closed
+    }
+    if matched_pending {
+        f.pending_app = ""
+        cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, true)
+    } else if scope == CAST_SCOPE_ALL {
+        cast_start_segment(mut f, app_name, bundle_id, now_ms, day_ymd, false)
+    } else {
+        f.state = .Idle
+        f.app_name = app_name.clone()
+        f.bundle_id = bundle_id.clone()
+    }
+    closed
+}
+
+priv fn cast_focus_to_live(f: CastFocusTracker) -> Option<CastFocusLive> {
+    if f.state != .Tracking || f.app_name.is_empty() || f.active_ms < CAST_MIN_SESSION_MS {
+        return .None
+    }
+    .Some(CastFocusLive {
+        start_ms: f.start_ms,
+        last_ms: f.last_tick_ms,
+        active_ms: f.active_ms,
+        day_ymd: f.day_ymd,
+        app_name: f.app_name.clone(),
+        bundle_id: f.bundle_id.clone(),
+        via_cast: f.via_cast,
+    })
+}
