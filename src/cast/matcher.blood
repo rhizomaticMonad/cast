@@ -121,7 +121,7 @@ priv fn cast_push_unique(mut ks: Vec<str>, k: str) {
 }
 
 priv fn cast_is_self_app(lower: str) -> bool {
-    lower == "blood hex" || lower == "blood hex dev" || lower == "hex" || lower == "cast"
+    lower == "hex cast" || lower == "blood hex" || lower == "blood hex dev" || lower == "hex" || lower == "cast"
         || lower == "window server" || lower == "windowserver" || lower == "dock"
         || lower == "control center" || lower == "notification center"
 }

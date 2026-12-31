@@ -153,3 +153,25 @@ test "cast_focus combined pause mask clamps idle backdate and covers scope/midni
     let off = cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0 + 68_000u64, 0i64, CAST_SCOPE_OFF)
     assert off is .Some(os) && os.duration_ms == 3_000u64 && fa.state == .Off
 }
+
+test "cast allocates monotonic ASR job IDs from shared gen and excludes Hex Cast self app" {
+    let gen: u64 = 0u64
+    let cast_job = cast_alloc_job_id(mut gen)
+    assert cast_job == 1u64 && gen == 1u64
+    assert cast_owns_asr_job(cast_job, 1u64)
+    assert !cast_owns_asr_job(cast_job, 0u64)
+    assert !cast_owns_asr_job(0u64, 0u64)
+    let dict_job = gen + 1u64
+    gen = dict_job
+    assert dict_job == 2u64
+    assert !cast_owns_asr_job(cast_job, dict_job)
+    let cast_job2 = cast_alloc_job_id(mut gen)
+    assert cast_job2 == 3u64 && gen == 3u64
+    assert !cast_owns_asr_job(cast_job2, dict_job)
+
+    assert cast_is_self_app("hex cast")
+    let tsv = "10\t1\tcom.rhizomaticmonad.hex-cast\tHex Cast\tSettings\n11\t2\tmd.obsidian\tObsidian\tNotes\n"
+    let targets = cast_parse_targets_tsv(tsv)
+    assert targets.len() == 2u64
+    assert targets[0].app_name == "Obsidian"
+}

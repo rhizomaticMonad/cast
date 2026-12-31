@@ -749,3 +749,40 @@ test "worker: Vulkan prewarm aborts cleanly on close, abort_prewarm, and queued 
         }
     }
 }
+
+test "worker: monotonic streaming job after cancelled Cast job is not pruned" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        // Simulate Cast holding gen = 1 and cancelling its stream on match/release.
+        assert w.submit_stream_begin(1)
+        assert w.submit_stream_feed(1, [0.1f32, 0.2])
+        w.cancel_stream(1)
+        assert w.stream_cancelled_upto() == 1
+
+        // Next dictation allocates monotonically at gen = 2 (> stream_cancelled_upto).
+        assert w.submit_stream_begin(2)
+        assert w.submit_stream_feed(2, [0.3f32, 0.4])
+        assert w.submit_stream_finalize(2)
+
+        let saw_partial = false
+        let saw_final = false
+        for _i in 0..4 {
+            let .Some(r) = wait_poll(w, gates) else { break }
+            if r.job_id == 2 && r.kind == .StreamPartial { saw_partial = true }
+            if r.job_id == 2 && r.kind == .StreamFinal {
+                saw_final = true
+                break
+            }
+        }
+        assert saw_partial && saw_final
+        AsrWorker.close(move w)
+    }
+}
