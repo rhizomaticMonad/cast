@@ -1,4 +1,4 @@
-/// Pure cross-platform `Labs` tab (`WindowTab.Labs`, `Cmd+9`): grouped experimental & power-user
+/// Pure cross-platform `Labs` tab (`WindowTab.Labs`, `Cmd+8`): grouped experimental & power-user
 /// preferences with inline editable text fields for signature and clipboard trigger phrase.
 /// Shared layout geometry for rendering and hit-testing; strictly clipped to `page_clip`.
 /// Zero hex_host imports.

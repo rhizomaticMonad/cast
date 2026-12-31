@@ -29,7 +29,6 @@ priv const CAST_END_QUIT: i32 = 9i32
 priv const CAST_END_CRASH: i32 = 10i32
 
 priv const CAST_MIN_SESSION_MS: u64 = 2_000u64
-priv const CAST_COALESCE_GAP_MS: u64 = 3_000u64
 priv const CAST_FREEZE_STEP_MS: u64 = 15_000u64
 priv const CAST_CHECKPOINT_MS: u64 = 30_000u64
 
@@ -76,8 +75,6 @@ priv struct CastFocusTracker {
     via_cast: bool = false
     pending_app: str = ""
     pending_until_ms: u64 = 0u64
-    last_committed_app: str = ""
-    last_committed_end_ms: u64 = 0u64
     last_checkpoint_ms: u64 = 0u64
 }
 
@@ -99,6 +96,7 @@ priv fn cast_hour_from_epoch_ms(epoch_ms: u64, tz_offset_secs: i64) -> u64 {
 }
 
 priv fn cast_shift_ymd(ymd: u32, delta_days: i64) -> u32 {
+    if ymd == 0u32 { return 0u32 }
     let y = (ymd / 10_000u32).to_i64()
     let m = ((ymd / 100u32) % 100u32).to_i64()
     let d = (ymd % 100u32).to_i64()
@@ -141,12 +139,6 @@ priv fn cast_finalize_open(mut f: CastFocusTracker, end_ms: u64, end_reason: i32
     f.active_ms = 0u64
     f.start_ms = 0u64
     if dur < CAST_MIN_SESSION_MS || name.is_empty() { return .None }
-    let _coalesced = cast_lower_ascii(f.last_committed_app) == cast_lower_ascii(name)
-        && f.last_committed_end_ms > 0u64
-        && cast_sat_sub(start, f.last_committed_end_ms) <= CAST_COALESCE_GAP_MS
-        && end_reason == CAST_END_SWITCH
-    f.last_committed_app = name.clone()
-    f.last_committed_end_ms = end_ms
     .Some(CastFocusSession {
         start_ms: start,
         end_ms: if end_ms >= start { end_ms } else { start },
@@ -191,7 +183,7 @@ priv fn cast_focus_on_pause(mut f: CastFocusTracker, reason_mask: u64, eff_ms: u
     if f.state == .Off { return .None }
     if f.state == .Tracking || f.state == .Pending {
         let dt = cast_sat_sub(eff_ms, f.last_tick_ms)
-        if reason_mask == CAST_PAUSE_IDLE {
+        if (reason_mask & CAST_PAUSE_IDLE) != 0u64 {
             let max_dur = cast_sat_sub(eff_ms, f.start_ms)
             if f.active_ms > max_dur {
                 f.active_ms = max_dur

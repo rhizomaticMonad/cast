@@ -242,7 +242,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
         let arg = req[7..req.len()].trim()
         return match parse_window_tab(arg) {
             .Some(tab) => .OpenWindow { tab }
-            .None => .Invalid { message: "err invalid window tab (expected general|settings|appearance|vocabulary|history|meetings|captures|modes|labs)\n" }
+            .None => .Invalid { message: "err invalid window tab (expected general|settings|appearance|vocabulary|history|meetings|captures|modes|labs|cast)\n" }
         }
     }
     if req == "onboarding" { return .OpenOnboarding { reset: false } }

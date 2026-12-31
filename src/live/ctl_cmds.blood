@@ -91,6 +91,12 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         labs: app.settings.labs,
         signature_text: app.settings.labs_texts.signature_text.clone(),
         clipboard_phrase_text: app.settings.labs_texts.clipboard_phrase_text.clone(),
+        cast_enabled: app.cast.cfg.enabled,
+        cast_hotkey: app.cast.cfg.binding.slug(),
+        cast_focus_scope: app.cast.cfg.focus_scope,
+        cast_idle_sec: app.cast.cfg.idle_sec,
+        cast_show_menu_timer: app.cast.cfg.show_menu_timer,
+        lock_immune_to_escape: app.settings.lock_immune_to_escape,
     }
     if is_state { format_state_json(ji) } else { format_settings_json(ji) }
 }
@@ -115,6 +121,12 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
         else if capture_get_setting(app, key) is .Some(cap_val) { cap_val }
         else if key == "appearance" { app.history.theme_mode.slug() }
+        else if key == "cast_enabled" { bool_setting_val(app.cast.cfg.enabled) }
+        else if key == "cast_hotkey" { app.cast.cfg.binding.slug() }
+        else if key == "cast_focus_scope" { "${app.cast.cfg.focus_scope}" }
+        else if key == "cast_idle_sec" { "${app.cast.cfg.idle_sec}" }
+        else if key == "cast_show_menu_timer" { bool_setting_val(app.cast.cfg.show_menu_timer) }
+        else if key == "lock_immune_to_escape" { bool_setting_val(app.settings.lock_immune_to_escape) }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
 }
@@ -136,10 +148,26 @@ priv fn ctl_set_setting(
     if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
         let empty: Vec<HotkeyBinding> = []
+        let cb: Option<HotkeyBinding> = if app.settings.cast_enabled { .Some(app.settings.cast_binding) } else { .None }
         for b in parsed {
-            if extra_hotkey_conflict_in(b, app.settings.binding, empty.view_of(), .None, app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings) is .Some(who) {
+            if extra_hotkey_conflict_all(b, app.settings.binding, empty.view_of(), .None, app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings, cb) is .Some(who) {
                 return "err ${b.slug()} conflicts with ${who}\n"
             }
+        }
+    }
+    if key == "cast_hotkey" {
+        if HotkeyBinding.from_preset(canon) is .Some(cb) {
+            let nb = HotkeyBinding { cmd: cb.cmd, opt: cb.opt, ctrl: cb.ctrl, shift: cb.shift, fn_key: cb.fn_key, key_code: cb.key_code, mode: .Hold }
+            if app.cast.cfg.enabled {
+                if cast_conflict_for(nb, app.settings, app.capture.settings) is .Some(who) {
+                    return "err ${nb.slug()} conflicts with ${who}\n"
+                }
+            }
+        }
+    }
+    if key == "cast_enabled" && canon == "1" {
+        if cast_conflict_for(app.cast.cfg.binding, app.settings, app.capture.settings) is .Some(who) {
+            return "err ${app.cast.cfg.binding.slug()} conflicts with ${who}\n"
         }
     }
     if key == "backup_mic_uid" && canon.len() > 0 && canon != BACKUP_MIC_DEFAULT_UID && canon == app.audio.device_uid {
@@ -154,9 +182,39 @@ priv fn ctl_set_setting(
         }
     } else if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
-        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape, app.settings.lock_immune_to_escape)
         app.settings.hk_wake.valid = false
         app.settings.hk_swallow.valid = false
+    } else if key == "cast_enabled" {
+        if canon != "1" { cast_cancel_if_active(mut app) }
+        app.cast.cfg.enabled = canon == "1"
+        cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+        app.menu.last_refresh_ns = 0u64
+    } else if key == "cast_hotkey" {
+        if HotkeyBinding.from_preset(canon) is .Some(cb) {
+            cast_cancel_if_active(mut app)
+            app.cast.cfg.binding = HotkeyBinding { cmd: cb.cmd, opt: cb.opt, ctrl: cb.ctrl, shift: cb.shift, fn_key: cb.fn_key, key_code: cb.key_code, mode: .Hold }
+            cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+        }
+    } else if key == "cast_focus_scope" {
+        let sc = if canon == "1" { CAST_SCOPE_ALL } else if canon == "2" { CAST_SCOPE_OFF } else { CAST_SCOPE_SUMMONED }
+        app.cast.cfg.focus_scope = sc
+        if sc == CAST_SCOPE_OFF {
+            cast_flush_open_focus(mut app, host_epoch_ms().to_u64(), CAST_END_SWITCH, mut db)
+            app.cast.focus.state = .Off
+        } else if app.cast.focus.state == .Off {
+            app.cast.focus.state = .Idle
+        }
+        app.cast.analytics_dirty = true
+        app.menu.last_refresh_ns = 0u64
+    } else if key == "cast_idle_sec" {
+        if parse_u64_opt(canon) is .Some(sec) { app.cast.cfg.idle_sec = sec.to_u32() }
+    } else if key == "cast_show_menu_timer" {
+        app.cast.cfg.show_menu_timer = canon == "1"
+        app.menu.last_refresh_ns = 0u64
+    } else if key == "lock_immune_to_escape" {
+        app.cast.cfg.lock_immune_to_escape = canon == "1"
+        cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
     } else if key == "paste_last_hotkey" {
         app.settings.paste_last_binding = parse_paste_last_setting(canon)
     } else if key == "cancel_hotkey" {

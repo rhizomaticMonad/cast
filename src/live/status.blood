@@ -405,6 +405,7 @@ priv fn sync_live_status_menu(
     recording_screen_paused: bool,
     recording_screen_can_pause: bool,
     cast_timer: str,
+    cast_menu: CastStatusMenuInfo,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
@@ -626,6 +627,7 @@ priv fn sync_live_status_menu(
         update_item_label: upd_lbl,
         update_item_enabled: upd_en,
         app_name: ls.app_name.clone(),
+        cast_menu,
     }
     let spec = build_status_menu_spec(snap)
     if reload_db_recents { st.recent_texts = move rec_texts }
@@ -671,6 +673,8 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
                 }
             }
             MenuBarAction.OpenMeetings => open_companion_window(mut app, .Meetings, mut db)
+            MenuBarAction.OpenCast => open_companion_window(mut app, .Cast, mut db)
+            MenuBarAction.ToggleCastPause => apply_cast_ui_action(mut app, .TogglePause, now_ns, mut db)
             MenuBarAction.StopMeeting => {
                 if app.meetings.menu_state is .Recording {
                     apply_meeting_ui_action(mut app, .StopRecording, now_ns, mut db)

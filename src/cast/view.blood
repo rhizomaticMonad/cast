@@ -15,6 +15,7 @@ priv struct CastLayout {
     c_cfg: ui.Rect
     kpi_y: f32
     kpi_w: f32
+    kpi_two_col: bool
     c_chart: ui.Rect
     c_apps: ui.Rect
     c_tl: ui.Rect
@@ -36,7 +37,7 @@ priv fn cast_idle_sec_at(idx: u64) -> u32 {
 }
 
 priv fn cast_idle_idx(sec: u32) -> u64 {
-    if sec == 0u32 { 4u64 }
+    if sec == 0u64.to_u32() { 4u64 }
     else if sec <= 120u32 { 0u64 }
     else if sec <= 300u32 { 1u64 }
     else if sec <= 600u32 { 2u64 }
@@ -58,11 +59,17 @@ priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
     let col_x = pane_content_x(w_pt)
     let col_w = pane_content_w(w_pt)
     let y = DS_HEADER_H + DS_SPACE_5 - scroll_y
+    if !cv.supported {
+        let c_cfg = ui.Rect.new(col_x, y, col_w, CV_ROW_H)
+        let empty = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        return CastLayout { col_x, col_w, c_cfg, kpi_y: 0.0, kpi_w: 0.0, kpi_two_col: false, c_chart: empty, c_apps: empty, c_tl: empty, bottom: c_cfg.y + c_cfg.h + DS_SPACE_5 }
+    }
     let c_cfg = ui.Rect.new(col_x, y, col_w, 6.0 * CV_ROW_H)
     y = c_cfg.y + c_cfg.h + DS_SECTION_GAP + 28.0 // space for range bar
     let kpi_y = y
-    let kpi_w = (col_w - DS_SPACE_2 * 3.0) * 0.25
-    y = kpi_y + CV_KPI_H + DS_SPACE_3
+    let kpi_two_col = col_w < 520.0
+    let kpi_w = if kpi_two_col { (col_w - DS_SPACE_2) * 0.5 } else { (col_w - DS_SPACE_2 * 3.0) * 0.25 }
+    y = kpi_y + (if kpi_two_col { CV_KPI_H * 2.0 + DS_SPACE_2 } else { CV_KPI_H }) + DS_SPACE_3
     let c_chart = ui.Rect.new(col_x, y, col_w, CV_CHART_H)
     y = c_chart.y + c_chart.h + DS_SPACE_3
     let app_n: u64 = if cv.analytics.apps.is_empty() { 1u64 } else if cv.analytics.apps.len() > 8u64 { 8u64 } else { cv.analytics.apps.len() }
@@ -76,6 +83,7 @@ priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
         c_cfg,
         kpi_y,
         kpi_w,
+        kpi_two_col,
         c_chart,
         c_apps,
         c_tl,
@@ -87,26 +95,57 @@ priv fn cast_content_bottom(w_pt: f32, cv: CastViewState) -> f32 {
     cast_layout(w_pt, 0.0, cv).bottom
 }
 
-priv fn cast_header_btn_rect(w_pt: f32) -> ui.Rect {
-    pane_header_accessory_rect(w_pt, 84.0, 26.0)
+priv fn cast_header_btn_rect(w_pt: f32, symbol: str, label: str) -> ui.Rect {
+    pane_header_accessory_rect(w_pt, hex_dsp.f32_max(push_button_w(symbol, label), 76.0), DS_BUTTON_H)
+}
+
+priv fn cast_hk_btn_rect(r1: ui.Rect, label: str) -> ui.Rect {
+    let w = hex_dsp.f32_clamp(push_button_w("", label), 88.0, 180.0)
+    ui.Rect.new(r1.x + r1.w - DS_ROW_PX - w, r1.y + (r1.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+priv fn cast_kpi_rect(lay: CastLayout, idx: u64) -> ui.Rect {
+    if lay.kpi_two_col {
+        let col = (idx % 2u64).to_f32()
+        let row = (idx / 2u64).to_f32()
+        ui.Rect.new(lay.col_x + col * (lay.kpi_w + DS_SPACE_2), lay.kpi_y + row * (CV_KPI_H + DS_SPACE_2), lay.kpi_w, CV_KPI_H)
+    } else {
+        ui.Rect.new(lay.col_x + idx.to_f32() * (lay.kpi_w + DS_SPACE_2), lay.kpi_y, lay.kpi_w, CV_KPI_H)
+    }
 }
 
 priv fn cast_pane_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<CastUiAction> {
     let cv = st.cast_ui
-    let hr = cast_header_btn_rect(st.width)
+    let clip = page_clip(st.width, st.height)
+    let lay = cast_layout(st.width, st.page_scroll, cv)
+    if !cv.supported {
+        if !rect_contains(clip, x, y) { return .None }
+        if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 0u64, CV_ROW_H), x, y) { return .Some(.ToggleLockEscape) }
+        return .None
+    }
+    let p_lbl = if cv.user_paused { "Resume" } else { "Pause" }
+    let p_sym = if cv.user_paused { "play.fill" } else { "pause.circle" }
+    let hr = cast_header_btn_rect(st.width, p_sym, p_lbl)
     if rect_contains(slop(hr, 2.0), x, y) && cv.cfg.focus_scope != CAST_SCOPE_OFF {
         return .Some(.TogglePause)
     }
-    let clip = page_clip(st.width, st.height)
     if !rect_contains(clip, x, y) { return .None }
-    let lay = cast_layout(st.width, st.page_scroll, cv)
+
+    if cv.clear_confirm {
+        let clr_ok_w = push_button_w("", "Clear")
+        let clr_no_w = push_button_w("", "Cancel")
+        let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - clr_ok_w, lay.c_tl.y + 7.0, clr_ok_w, 22.0)
+        let clr_no = ui.Rect.new(clr_ok.x - 6.0 - clr_no_w, lay.c_tl.y + 7.0, clr_no_w, 22.0)
+        if rect_contains(slop(clr_ok, 2.0), x, y) { return .Some(.ConfirmClear) }
+        if rect_contains(slop(clr_no, 2.0), x, y) { return .Some(.CancelClear) }
+        return .Some(.CancelClear)
+    }
 
     // Settings card (rows 0..5)
     if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 0u64, CV_ROW_H), x, y) { return .Some(.ToggleEnabled) }
     let r1 = group_row_rect(lay.c_cfg, 1u64, CV_ROW_H)
-    let hk_lbl = cast_hotkey_label(cv.cfg.binding)
-    let hk_btn = ui.Rect.new(r1.x + r1.w - DS_ROW_PX - 110.0, r1.y + (r1.h - 26.0) * 0.5, 110.0, 26.0)
-    if rect_contains(slop(hk_btn, 2.0), x, y) { return .Some(.CycleHotkey) }
+    let hk_lbl = if cv.recording_hotkey { "Press key…" } else { cast_hotkey_label(cv.cfg.binding) }
+    if rect_contains(slop(cast_hk_btn_rect(r1, hk_lbl), 2.0), x, y) { return .Some(.BeginRecordHotkey) }
     let r2 = group_row_rect(lay.c_cfg, 2u64, CV_ROW_H)
     let sc_lbls = cast_scope_labels()
     if segment_at(row_segmented_rect(r2, sc_lbls), sc_lbls, x, y) is .Some(si) {
@@ -122,34 +161,28 @@ priv fn cast_pane_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<CastUi
 
     // Range bar above KPIs
     let rng_lbls = cast_range_labels()
-    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, 176.0, 24.0)
+    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, segmented_w(rng_lbls), 24.0)
     if segment_at(rng_seg, rng_lbls, x, y) is .Some(ri) {
         return .Some(.SetRange { range: cast_range_at(ri) })
     }
 
     // Apps sort toggle
     let srt_lbls = cast_sort_labels()
-    let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 124.0, lay.c_apps.y + 6.0, 124.0, 22.0)
+    let srt_w = segmented_w(srt_lbls)
+    let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - srt_w, lay.c_apps.y + 6.0, srt_w, 22.0)
     if segment_at(srt_seg, srt_lbls, x, y) is .Some(si) {
         return .Some(.SetSortByCasts { by_casts: si == 1u64 })
     }
 
-    // Timeline filter + Clear confirmation
+    // Timeline filter + Clear button
     let tl_lbls = cast_tl_labels()
-    let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, 168.0, 22.0)
+    let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, segmented_w(tl_lbls), 22.0)
     if segment_at(tl_seg, tl_lbls, x, y) is .Some(ti) {
         return .Some(.SetTimelineFilter { filter: ti.to_u8() })
     }
-    if cv.clear_confirm {
-        let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 68.0, lay.c_tl.y + 7.0, 68.0, 22.0)
-        let clr_no = ui.Rect.new(clr_ok.x - 66.0, lay.c_tl.y + 7.0, 60.0, 22.0)
-        if rect_contains(slop(clr_ok, 2.0), x, y) { return .Some(.ConfirmClear) }
-        if rect_contains(slop(clr_no, 2.0), x, y) { return .Some(.CancelClear) }
-    } else {
-        let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 58.0, lay.c_tl.y + 7.0, 58.0, 22.0)
-        if rect_contains(slop(clr_r, 2.0), x, y) { return .Some(.RequestClear) }
-    }
-    let _ = hk_lbl
+    let clr_w = push_button_w("", "Clear")
+    let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - clr_w, lay.c_tl.y + 7.0, clr_w, 22.0)
+    if rect_contains(slop(clr_r, 2.0), x, y) { return .Some(.RequestClear) }
     .None
 }
 
@@ -165,27 +198,39 @@ priv fn cast_draw_kpi(
 ) {
     if rect.y + rect.h < clip.y || rect.y > clip.y + clip.h { return }
     draw_group(mut fb, rect, clip, pal)
-    push_text(mut fb, mut tb, ui.Rect.new(rect.x + 12.0, rect.y + 12.0, rect.w - 60.0, 22.0), clip, val, 18.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
-    if !delta.is_empty() {
+    let has_delta = !delta.is_empty()
+    let val_w = if has_delta { hex_dsp.f32_max(rect.w - 64.0, 24.0) } else { rect.w - 24.0 }
+    push_text(mut fb, mut tb, ui.Rect.new(rect.x + 12.0, rect.y + 12.0, val_w, 22.0), clip, val, DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    if has_delta {
         let dc = if delta == "new" || delta.starts_with("+") { pal.status_ok } else { pal.label_secondary }
         push_text(mut fb, mut tb, ui.Rect.new(rect.x + rect.w - 58.0, rect.y + 16.0, 46.0, 14.0), clip, delta, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dc)
     }
     push_text(mut fb, mut tb, ui.Rect.new(rect.x + 12.0, rect.y + 40.0, rect.w - 24.0, 15.0), clip, label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
 }
 
-priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
+priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     let cv = st.cast_ui
-    let hr = cast_header_btn_rect(st.width)
-    draw_pane_header_bounded(mut fb, mut tb, st.width, pane_content_x(st.width), hr.x - DS_SPACE_2, full, WindowTab.Cast, pal)
-    if cv.cfg.focus_scope != CAST_SCOPE_OFF {
-        let p_lbl = if cv.user_paused { "Resume" } else { "Pause" }
-        let p_sym = if cv.user_paused { "play.fill" } else { "pause.circle" }
-        draw_push_button(mut fb, mut tb, hr, full, p_sym, p_lbl, ButtonTone.Plain, st.pointer.on(hr), pal)
-    }
-
     let clip = page_clip(st.width, st.height)
     let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
     let lay = cast_layout(st.width, st.page_scroll, cv)
+
+    if !cv.supported {
+        draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Cast, pal)
+        draw_section_label(mut fb, mut tb, lay.c_cfg, clip, "Dictation lock", pal)
+        draw_group(mut fb, lay.c_cfg, clip, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 0u64, clip, "lock", "Keep double-tap locked", "Ignore Escape while hands-free dictation is locked", cv.cfg.lock_immune_to_escape, ptr, pal)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.col_x, lay.c_cfg.y + lay.c_cfg.h + DS_SPACE_3, lay.col_w, 18.0), clip, "Voice window switching and focus timing are available on macOS and Windows.", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        return
+    }
+
+    let p_lbl = if cv.user_paused { "Resume" } else { "Pause" }
+    let p_sym = if cv.user_paused { "play.fill" } else { "pause.circle" }
+    let hr = cast_header_btn_rect(st.width, p_sym, p_lbl)
+    draw_pane_header_bounded(mut fb, mut tb, st.width, pane_content_x(st.width), hr.x - DS_SPACE_2, full, WindowTab.Cast, pal)
+    if cv.cfg.focus_scope != CAST_SCOPE_OFF {
+        draw_push_button(mut fb, mut tb, hr, full, p_sym, p_lbl, ButtonTone.Plain, st.pointer.on(hr), pal)
+    }
+
     let status_txt = if cv.focus_state == .Tracking {
         "Tracking ${cv.focus_app} (${cast_fmt_dur(cv.focus_active_ms)})"
     } else if cv.focus_state == .Paused {
@@ -198,24 +243,27 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         "Waiting for focus"
     }
 
-    // Settings group
-    draw_section_label(mut fb, mut tb, lay.c_cfg, clip, "Settings · ${status_txt}", pal)
+    // Settings header with right-aligned live focus status
+    draw_section_label(mut fb, mut tb, lay.c_cfg, clip, "Settings", pal)
+    push_text(mut fb, mut tb, text_line(lay.c_cfg.x + 120.0, lay.c_cfg.y - DS_SECTION_DY, hex_dsp.f32_max(lay.c_cfg.w - 120.0 - DS_ROW_PX, 0.0), DS_FONT_MICRO), clip, status_txt, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, if cv.focus_state == .Tracking { pal.status_ok } else { pal.label_secondary })
     draw_group(mut fb, lay.c_cfg, clip, pal)
     draw_group_separators(mut fb, lay.c_cfg, 6u64, CV_ROW_H, clip, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 0u64, clip, "bolt", "Enable Cast", "Hold trigger and name an app to switch mid-word", cv.cfg.enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 0u64, clip, "bolt", "Enable Cast", "Hold trigger and name an open app or window", cv.cfg.enabled, ptr, pal)
 
     let r1 = group_row_rect(lay.c_cfg, 1u64, CV_ROW_H)
     if r1.y + r1.h >= clip.y && r1.y <= clip.y + clip.h {
-        let hk_btn = ui.Rect.new(r1.x + r1.w - DS_ROW_PX - 110.0, r1.y + (r1.h - 26.0) * 0.5, 110.0, 26.0)
-        draw_row_icon_text(mut fb, mut tb, r1, hk_btn.x - r1.x - DS_ROW_PX - DS_SPACE_2, clip, "keyboard", "Cast shortcut", "Click to cycle preset trigger key", pal)
-        draw_push_button(mut fb, mut tb, hk_btn, clip, "", cast_hotkey_label(cv.cfg.binding), ButtonTone.Plain, ptr.on(hk_btn), pal)
+        let is_rec_hk = snap.recording_hotkey && snap.recording_slot is .Cast
+        let hk_lbl = if is_rec_hk { "Press key…" } else { cast_hotkey_label(cv.cfg.binding) }
+        let hk_btn = cast_hk_btn_rect(r1, hk_lbl)
+        draw_row_icon_text(mut fb, mut tb, r1, hk_btn.x - r1.x - DS_ROW_PX - DS_SPACE_2, clip, "keyboard", "Cast shortcut", "Click to record a trigger key or modifier", pal)
+        draw_push_button(mut fb, mut tb, hk_btn, clip, "", hk_lbl, if is_rec_hk { ButtonTone.Accent } else { ButtonTone.Plain }, ptr.on(hk_btn), pal)
     }
 
     let r2 = group_row_rect(lay.c_cfg, 2u64, CV_ROW_H)
     if r2.y + r2.h >= clip.y && r2.y <= clip.y + clip.h {
         let sc_lbls = cast_scope_labels()
         let seg = row_segmented_rect(r2, sc_lbls)
-        draw_row_icon_text(mut fb, mut tb, r2, seg.x - r2.x - DS_ROW_PX - DS_SPACE_2, clip, "timer", "Focus timer scope", "Stops on switch, lid close, sleep, lock, or idle", pal)
+        draw_row_icon_text(mut fb, mut tb, r2, seg.x - r2.x - DS_ROW_PX - DS_SPACE_2, clip, "timer", "Focus timer scope", "Auto-stops on switch, sleep, or idle", pal)
         let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, sc_lbls, ptr.hover_x, ptr.hover_y) }
         draw_segmented(mut fb, mut tb, seg, clip, sc_lbls, cv.cfg.focus_scope.to_f32(), Option<u64>.None, hov, pal.control_well, pal)
     }
@@ -224,7 +272,7 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     if r3.y + r3.h >= clip.y && r3.y <= clip.y + clip.h {
         let id_lbls = cast_idle_labels()
         let seg = row_segmented_rect(r3, id_lbls)
-        draw_row_icon_text(mut fb, mut tb, r3, seg.x - r3.x - DS_ROW_PX - DS_SPACE_2, clip, "pause.circle", "Auto-pause on idle", "Backdates session end to last input", pal)
+        draw_row_icon_text(mut fb, mut tb, r3, seg.x - r3.x - DS_ROW_PX - DS_SPACE_2, clip, "pause.circle", "Auto-pause on idle", "Backdates end to last input", pal)
         let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, id_lbls, ptr.hover_x, ptr.hover_y) }
         draw_segmented(mut fb, mut tb, seg, clip, id_lbls, cast_idle_idx(cv.cfg.idle_sec).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
     }
@@ -234,22 +282,21 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
 
     // Range bar
     let rng_lbls = cast_range_labels()
-    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, 176.0, 24.0)
+    let rng_w = segmented_w(rng_lbls)
+    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, rng_w, 24.0)
     if rng_seg.y + rng_seg.h >= clip.y && rng_seg.y <= clip.y + clip.h {
         let hov: Option<u64> = if ptr.on(rng_seg) is .Idle { .None } else { segment_at(rng_seg, rng_lbls, ptr.hover_x, ptr.hover_y) }
         draw_segmented(mut fb, mut tb, rng_seg, clip, rng_lbls, cast_range_idx(cv.range).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
-        push_text(mut fb, mut tb, ui.Rect.new(lay.col_x + 186.0, rng_seg.y + 4.0, lay.col_w - 186.0, 16.0), clip, cv.analytics.compare_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_secondary)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.col_x + rng_w + DS_SPACE_2, rng_seg.y + 4.0, hex_dsp.f32_max(lay.col_w - rng_w - DS_SPACE_2, 0.0), 16.0), clip, cv.analytics.compare_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_secondary)
     }
 
-    // 4 equal-height KPI cards
+    // 4 KPI cards (2x2 on narrow widths)
     let an = cv.analytics
     let mw_pct: u64 = if an.total_casts > 0u64 { (an.total_midword * 100u64) / an.total_casts } else { 0u64 }
-    let prev_f: u64 = if an.focus_delta.diff_i64 < 0i64 { an.total_focus_ms + (-an.focus_delta.diff_i64).to_u64() } else { an.total_focus_ms - an.focus_delta.diff_i64.to_u64() }
-    let prev_c: u64 = if an.cast_delta.diff_i64 < 0i64 { an.total_casts + (-an.cast_delta.diff_i64).to_u64() } else { an.total_casts - an.cast_delta.diff_i64.to_u64() }
-    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, cast_fmt_dur(an.total_focus_ms), cast_fmt_delta_focus(an.focus_delta, prev_f), "Focus · ${an.total_sessions} sess", pal)
-    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2), lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, "${an.total_casts}", cast_fmt_delta_count(an.cast_delta, prev_c), "Casts (${mw_pct}%)", pal)
-    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2) * 2.0, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, if an.avg_session_ms > 0u64 { cast_fmt_dur(an.avg_session_ms) } else { "-" }, "", "Avg · ${an.unique_apps} apps", pal)
-    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2) * 3.0, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, cast_fmt_ms(an.avg_snap_ms), "", if an.fastest_snap_ms > 0u64 { "Snap · best ${cast_fmt_ms(an.fastest_snap_ms)}" } else { "Avg snap" }, pal)
+    cast_draw_kpi(mut fb, mut tb, cast_kpi_rect(lay, 0u64), clip, cast_fmt_dur(an.total_focus_ms), cast_fmt_delta_focus(an.focus_delta, an.prev_focus_ms), "Focus · ${an.total_sessions} sess", pal)
+    cast_draw_kpi(mut fb, mut tb, cast_kpi_rect(lay, 1u64), clip, "${an.total_casts}", cast_fmt_delta_count(an.cast_delta, an.prev_casts), "Casts (${mw_pct}%)", pal)
+    cast_draw_kpi(mut fb, mut tb, cast_kpi_rect(lay, 2u64), clip, if an.avg_session_ms > 0u64 { cast_fmt_dur(an.avg_session_ms) } else { "-" }, "", "Avg · ${an.unique_apps} apps", pal)
+    cast_draw_kpi(mut fb, mut tb, cast_kpi_rect(lay, 3u64), clip, cast_fmt_ms(an.avg_snap_ms), "", if an.fastest_snap_ms > 0u64 { "Snap · best ${cast_fmt_ms(an.fastest_snap_ms)}" } else { "Avg snap" }, pal)
 
     // Activity Bar Chart
     if lay.c_chart.y + lay.c_chart.h >= clip.y && lay.c_chart.y <= clip.y + clip.h {
@@ -263,15 +310,16 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
             let gap: f32 = if bn > 16u64 { 3.0 } else { 5.0 }
             let bw = hex_dsp.f32_max((area_w - gap * (bn - 1u64).to_f32()) / bn.to_f32(), 2.0)
             let base_y = lay.c_chart.y + lay.c_chart.h - 22.0
+            let bar_inactive = color_with_alpha(pal.accent, 0.45)
             for i in 0u64..bn {
                 let b = an.bars[i]
                 let frac = b.focus_ms.to_f32() / an.bar_max_ms.to_f32()
                 let bh: f32 = if b.focus_ms == 0u64 { 3.0 } else if frac < 0.08 { 5.0 } else { 42.0 * frac }
                 let bx = area_x + i.to_f32() * (bw + gap)
-                let col = if b.focus_ms == 0u64 { pal.meter_off } else if b.is_current { pal.accent } else { pal.accent_ink }
+                let col = if b.focus_ms == 0u64 { pal.meter_off } else if b.is_current { pal.accent } else { bar_inactive }
                 fill_rect(mut fb, ui.Rect.new(bx, base_y - bh, bw, bh), clip, 2.0, col)
                 if !b.label.is_empty() {
-                    push_text(mut fb, mut tb, ui.Rect.new(bx - 12.0, base_y + 4.0, bw + 24.0, 12.0), clip, b.label, 9.5, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+                    push_text(mut fb, mut tb, ui.Rect.new(bx - 14.0, base_y + 4.0, bw + 28.0, 13.0), clip, b.label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
                 }
             }
         }
@@ -282,7 +330,8 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         draw_group(mut fb, lay.c_apps, clip, pal)
         push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + DS_ROW_PX, lay.c_apps.y + 10.0, 120.0, 16.0), clip, "Apps", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
         let srt_lbls = cast_sort_labels()
-        let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 124.0, lay.c_apps.y + 6.0, 124.0, 22.0)
+        let srt_w = segmented_w(srt_lbls)
+        let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - srt_w, lay.c_apps.y + 6.0, srt_w, 22.0)
         let shov: Option<u64> = if ptr.on(srt_seg) is .Idle { .None } else { segment_at(srt_seg, srt_lbls, ptr.hover_x, ptr.hover_y) }
         draw_segmented(mut fb, mut tb, srt_seg, clip, srt_lbls, if cv.sort_by_casts { 1.0f32 } else { 0.0f32 }, Option<u64>.None, shov, pal.control_well, pal)
         if an.apps.is_empty() {
@@ -311,31 +360,39 @@ priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         draw_group(mut fb, lay.c_tl, clip, pal)
         push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, lay.c_tl.y + 10.0, 68.0, 16.0), clip, "Timeline", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
         let tl_lbls = cast_tl_labels()
-        let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, 168.0, 22.0)
+        let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, segmented_w(tl_lbls), 22.0)
         let thov: Option<u64> = if ptr.on(tl_seg) is .Idle { .None } else { segment_at(tl_seg, tl_lbls, ptr.hover_x, ptr.hover_y) }
         draw_segmented(mut fb, mut tb, tl_seg, clip, tl_lbls, cv.timeline_filter.to_f32(), Option<u64>.None, thov, pal.control_well, pal)
         if cv.clear_confirm {
-            let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 68.0, lay.c_tl.y + 7.0, 68.0, 22.0)
-            let clr_no = ui.Rect.new(clr_ok.x - 66.0, lay.c_tl.y + 7.0, 60.0, 22.0)
+            let clr_ok_w = push_button_w("", "Clear")
+            let clr_no_w = push_button_w("", "Cancel")
+            let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - clr_ok_w, lay.c_tl.y + 7.0, clr_ok_w, 22.0)
+            let clr_no = ui.Rect.new(clr_ok.x - 6.0 - clr_no_w, lay.c_tl.y + 7.0, clr_no_w, 22.0)
             draw_push_button(mut fb, mut tb, clr_no, clip, "", "Cancel", ButtonTone.Plain, ptr.on(clr_no), pal)
             draw_push_button(mut fb, mut tb, clr_ok, clip, "", "Clear", ButtonTone.Danger, ptr.on(clr_ok), pal)
         } else {
-            let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 58.0, lay.c_tl.y + 7.0, 58.0, 22.0)
+            let clr_w = push_button_w("", "Clear")
+            let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - clr_w, lay.c_tl.y + 7.0, clr_w, 22.0)
             draw_push_button(mut fb, mut tb, clr_r, clip, "", "Clear", ButtonTone.Plain, ptr.on(clr_r), pal)
         }
         if an.timeline.is_empty() {
             push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, lay.c_tl.y + 40.0, lay.c_tl.w - DS_ROW_PX * 2.0, 16.0), clip, "No events yet.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
         } else {
             let max_t = if an.timeline.len() > 10u64 { 10u64 } else { an.timeline.len() }
+            let badge_x = lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 122.0
+            let detail_x = lay.c_tl.x + DS_ROW_PX + 154.0
+            let detail_w = hex_dsp.f32_max(badge_x - detail_x - DS_SPACE_2, 0.0)
             for i in 0u64..max_t {
                 let row_y = lay.c_tl.y + 36.0 + i.to_f32() * CV_TL_ROW_H
                 let ev = an.timeline[i]
                 let sym = if ev.is_cast { "bolt" } else { "timer" }
-                push_symbol(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, row_y + 7.0, 12.0, 12.0), clip, sym, 11.0, ICON_WEIGHT_MEDIUM, if ev.is_cast { pal.accent_ink } else { pal.label_tertiary })
+                push_symbol(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, row_y + 7.0, 12.0, 12.0), clip, sym, DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, if ev.is_cast { pal.accent_ink } else { pal.label_tertiary })
                 push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX + 20.0, row_y + 5.0, 130.0, 16.0), clip, ev.app_name, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
-                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX + 154.0, row_y + 5.0, 140.0, 16.0), clip, ev.detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+                if detail_w >= 24.0 {
+                    push_text(mut fb, mut tb, ui.Rect.new(detail_x, row_y + 5.0, detail_w, 16.0), clip, ev.detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+                }
                 let bc = if ev.midword { pal.status_ok } else { pal.label_secondary }
-                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 122.0, row_y + 5.0, 62.0, 16.0), clip, ev.badge, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, bc)
+                push_text(mut fb, mut tb, ui.Rect.new(badge_x, row_y + 5.0, 62.0, 16.0), clip, ev.badge, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, bc)
                 push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 56.0, row_y + 5.0, 56.0, 16.0), clip, cast_fmt_ago(cv.now_ms, ev.ts_ms), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_tertiary)
             }
         }

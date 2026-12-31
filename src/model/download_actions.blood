@@ -31,6 +31,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
 
 /// True when no in-flight ASR job is using `app.models.active_handle`.
 priv fn live_asr_idle_for_swap(app: LiveRuntime) -> bool {
+    if app.cast.active || app.cast.finalizing { return false }
     asr_idle_for_swap(
         app.machine.is_active(),
         app.retranscribe is .Some,

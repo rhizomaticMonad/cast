@@ -1,7 +1,7 @@
 /// Blood Hex CLI & daemon entry point:
 ///   blood-hex [--hotkey option-auto|option|right-option|both-options|cmd-shift|fn]  Live menu-bar app + HUD
 ///   blood-hex --transcribe-wav FILE [--lang CODE] [--stream] [--cpu]  Transcribe WAV via Parakeet Metal + DSP stats
-///   blood-hex --headless-render PNG [--showcase|--scope-options|--settings-view|--oscilloscope-view|--vocabulary-view|--icon-view|--history-view|--demo S --pointer X,Y|--scope S|--mode M --level L]
+///   blood-hex --headless-render PNG [--showcase|--scope-options|--settings-view|--oscilloscope-view|--vocabulary-view|--icon-view|--history-view|--cast-view|--demo S --pointer X,Y|--scope S|--mode M --level L]
 ///   blood-hex --headless-daemon --socket PATH            Zero-CUA offscreen Metal daemon
 ///   blood-hex --history [QUERY] [--delete ID] [--db P]   Query/manage SQLite FTS5 dictation history
 ///   blood-hex --setting KEY [VALUE] [--db P]             Read or update persisted setting
@@ -260,6 +260,7 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
             o.companion_pane = .Some(WindowTab.Captures)
         } else if a == "--modes" { o.companion_pane = .Some(WindowTab.Modes)
         } else if a == "--labs-view" { o.companion_pane = .Some(WindowTab.Labs)
+        } else if a == "--cast-view" { o.companion_pane = .Some(WindowTab.Cast)
         } else if a == "mcp" || a == "--mcp" {
             o.run_mcp = true
             let k = i + 1

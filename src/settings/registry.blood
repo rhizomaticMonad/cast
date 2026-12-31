@@ -55,6 +55,25 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
     if k == "extra_dictation_hotkeys" {
         return validate_extra_hotkeys_setting(v)
     }
+    if k == "cast_hotkey" {
+        return match HotkeyBinding.from_preset(v) {
+            .Some(b) => .Ok(HotkeyBinding { cmd: b.cmd, opt: b.opt, ctrl: b.ctrl, shift: b.shift, fn_key: b.fn_key, key_code: b.key_code, mode: .Hold }.slug())
+            .None => .Err("invalid cast_hotkey binding")
+        }
+    }
+    if k == "cast_focus_scope" {
+        let low = std.text.lower(v)
+        if low == "0" || low == "summoned" { return .Ok("0") }
+        if low == "1" || low == "all" { return .Ok("1") }
+        if low == "2" || low == "off" { return .Ok("2") }
+        return .Err("expected 0|1|2|summoned|all|off")
+    }
+    if k == "cast_idle_sec" {
+        return match parse_u64_opt(v) {
+            .Some(sec) => if sec <= 86_400u64 { .Ok("${sec}") } else { .Err("expected 0..86400") }
+            .None => .Err("expected integer seconds 0..86400")
+        }
+    }
     if k == "paste_last_hotkey" {
         if v == "none" || v == "off" || v == "disabled" { return .Ok("none") }
         return match parse_paste_last_setting(v) {
@@ -168,7 +187,7 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         return .Ok(v.clone())
     }
     if labs_validate_extra_kv(k, v) is .Some(lr) { return lr }
-    if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "show_dock_icon" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || labs_is_bool_key(k) {
+    if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "show_dock_icon" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || k == "cast_enabled" || k == "cast_show_menu_timer" || k == "lock_immune_to_escape" || labs_is_bool_key(k) {
         return match parse_bool_flag(v) {
             .Some(b) => .Ok(if b { "1" } else { "0" })
             .None => .Err("expected true|false|1|0")
@@ -300,6 +319,12 @@ priv struct RuntimeStateJsonInput {
     labs: LabsSettings = LabsSettings {}
     signature_text: str = ""
     clipboard_phrase_text: str = LABS_DEFAULT_CLIP_PHRASE
+    cast_enabled: bool = false
+    cast_hotkey: str = "custom:lopt"
+    cast_focus_scope: i32 = 0i32
+    cast_idle_sec: u32 = 300u32
+    cast_show_menu_timer: bool = true
+    lock_immune_to_escape: bool = false
 }
 
 priv fn format_state_json(s: RuntimeStateJsonInput) -> str {
@@ -307,5 +332,5 @@ priv fn format_state_json(s: RuntimeStateJsonInput) -> str {
 }
 
 priv fn format_settings_json(s: RuntimeStateJsonInput) -> str {
-    "{\"hotkey\":\"${json_escape_str(s.hotkey)}\",\"extra_dictation_hotkeys\":\"${json_escape_str(s.extra_hotkeys)}\",\"paste_last_hotkey\":\"${json_escape_str(s.paste_last)}\",\"cancel_hotkey\":\"${json_escape_str(s.cancel_hotkey)}\",\"model\":\"${json_escape_str(s.model)}\",\"model_lang\":\"${json_escape_str(s.model_lang)}\",\"compute_device\":\"${json_escape_str(s.compute_device)}\",\"cleanup_enabled\":${s.cleanup_enabled},\"commands_enabled\":${s.commands_enabled},\"spoken_symbols_enabled\":${s.spoken_symbols_enabled},\"stop_phrase_enabled\":${s.stop_phrase_enabled},\"stop_phrase_text\":\"${json_escape_str(s.stop_phrase_text)}\",\"ax_continuation_enabled\":${s.ax_continuation_enabled},\"sfx_preset\":\"${json_escape_str(s.sfx)}\",\"while_dictating_media\":\"${json_escape_str(s.media)}\",\"scope_style\":\"${json_escape_str(s.scope)}\",\"hud_motion\":\"${json_escape_str(s.motion)}\",\"hud_height\":${s.height_pt},\"live_words_max_width\":${s.live_words_max_width},\"live_words_rim\":\"${json_escape_str(s.live_words_rim)}\",\"history_retention\":\"${json_escape_str(s.retention)}\",\"save_audio\":${s.save_audio},\"avoid_bt_hfp\":${s.avoid_bt_hfp},\"keep_mic_open\":${s.keep_mic_open},\"show_dock_icon\":${s.show_dock_icon},\"hud_visible\":${s.hud_visible},\"screen_vocab_enabled\":${s.screen_vocab_enabled},\"app_modes_enabled\":${s.app_modes_enabled},\"capture_timer_seconds\":${s.capture_timer_seconds}${labs_format_json_fragment(s.labs, s.signature_text, s.clipboard_phrase_text)}${capture_format_json_fragment(s.capture, s.capture_confirm_delete)}}\n"
+    "{\"hotkey\":\"${json_escape_str(s.hotkey)}\",\"extra_dictation_hotkeys\":\"${json_escape_str(s.extra_hotkeys)}\",\"paste_last_hotkey\":\"${json_escape_str(s.paste_last)}\",\"cancel_hotkey\":\"${json_escape_str(s.cancel_hotkey)}\",\"model\":\"${json_escape_str(s.model)}\",\"model_lang\":\"${json_escape_str(s.model_lang)}\",\"compute_device\":\"${json_escape_str(s.compute_device)}\",\"cleanup_enabled\":${s.cleanup_enabled},\"commands_enabled\":${s.commands_enabled},\"spoken_symbols_enabled\":${s.spoken_symbols_enabled},\"stop_phrase_enabled\":${s.stop_phrase_enabled},\"stop_phrase_text\":\"${json_escape_str(s.stop_phrase_text)}\",\"ax_continuation_enabled\":${s.ax_continuation_enabled},\"sfx_preset\":\"${json_escape_str(s.sfx)}\",\"while_dictating_media\":\"${json_escape_str(s.media)}\",\"scope_style\":\"${json_escape_str(s.scope)}\",\"hud_motion\":\"${json_escape_str(s.motion)}\",\"hud_height\":${s.height_pt},\"live_words_max_width\":${s.live_words_max_width},\"live_words_rim\":\"${json_escape_str(s.live_words_rim)}\",\"history_retention\":\"${json_escape_str(s.retention)}\",\"save_audio\":${s.save_audio},\"avoid_bt_hfp\":${s.avoid_bt_hfp},\"keep_mic_open\":${s.keep_mic_open},\"show_dock_icon\":${s.show_dock_icon},\"hud_visible\":${s.hud_visible},\"screen_vocab_enabled\":${s.screen_vocab_enabled},\"app_modes_enabled\":${s.app_modes_enabled},\"cast_enabled\":${s.cast_enabled},\"cast_hotkey\":\"${json_escape_str(s.cast_hotkey)}\",\"cast_focus_scope\":${s.cast_focus_scope},\"cast_idle_sec\":${s.cast_idle_sec},\"cast_show_menu_timer\":${s.cast_show_menu_timer},\"lock_immune_to_escape\":${s.lock_immune_to_escape},\"capture_timer_seconds\":${s.capture_timer_seconds}${labs_format_json_fragment(s.labs, s.signature_text, s.clipboard_phrase_text)}${capture_format_json_fragment(s.capture, s.capture_confirm_delete)}}\n"
 }

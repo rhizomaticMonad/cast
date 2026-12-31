@@ -5,12 +5,12 @@ namespace hex
 
 @derive(Copy)
 priv struct CastSettings {
-    enabled: bool = true
+    enabled: bool = false
     binding: HotkeyBinding = HotkeyBinding { opt: .Left, mode: .Hold }
     focus_scope: i32 = CAST_SCOPE_SUMMONED
     idle_sec: u32 = 300u32
     show_menu_timer: bool = true
-    lock_immune_to_escape: bool = true
+    lock_immune_to_escape: bool = false
 }
 
 priv fn cast_db_int(v: u64) -> bsqlite.OwnedVal {
@@ -49,12 +49,12 @@ priv fn cast_load_settings(mut db: bsqlite.Database) -> CastSettings needs { std
         .None => 300u32
     }
     CastSettings {
-        enabled: load_bool_setting(mut db, "cast_enabled", true),
+        enabled: load_bool_setting(mut db, "cast_enabled", false),
         binding,
         focus_scope: scope,
         idle_sec,
         show_menu_timer: load_bool_setting(mut db, "cast_show_menu_timer", true),
-        lock_immune_to_escape: load_bool_setting(mut db, "cast_lock_immune_to_escape", true),
+        lock_immune_to_escape: load_bool_setting(mut db, "lock_immune_to_escape", false),
     }
 }
 
@@ -64,7 +64,7 @@ priv fn cast_save_settings(mut db: bsqlite.Database, cfg: CastSettings) needs { 
     save_setting_quiet(mut db, "cast_focus_scope", "${cfg.focus_scope}")
     save_setting_quiet(mut db, "cast_idle_sec", "${cfg.idle_sec}")
     save_setting_quiet(mut db, "cast_show_menu_timer", if cfg.show_menu_timer { "1" } else { "0" })
-    save_setting_quiet(mut db, "cast_lock_immune_to_escape", if cfg.lock_immune_to_escape { "1" } else { "0" })
+    save_setting_quiet(mut db, "lock_immune_to_escape", if cfg.lock_immune_to_escape { "1" } else { "0" })
 }
 
 priv fn cast_record_summon(mut db: bsqlite.Database, created_ms: u64, day_ymd: u32, app_name: str, bundle_id: str, spoken: str, midword: bool, elapsed_ms: u64) needs { std.sys.Fs } {
@@ -100,10 +100,14 @@ priv fn cast_record_focus(mut db: bsqlite.Database, s: CastFocusSession) needs {
 }
 
 priv fn cast_query_summons(mut db: bsqlite.Database, min_ymd: u32) -> Vec<CastSummonRow> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.query_params(
-        "SELECT id, created_ms, day_ymd, app_name, bundle_id, spoken, midword, elapsed_ms FROM cast_summons WHERE day_ymd >= ?1 ORDER BY created_ms DESC LIMIT 2000",
-        [.Int(min_ymd.to_i64())],
-    )?
+    let rows = if min_ymd == 0u32 {
+        db.query("SELECT id, created_ms, day_ymd, app_name, bundle_id, spoken, midword, elapsed_ms FROM cast_summons ORDER BY created_ms DESC LIMIT 20000")?
+    } else {
+        db.query_params(
+            "SELECT id, created_ms, day_ymd, app_name, bundle_id, spoken, midword, elapsed_ms FROM cast_summons WHERE day_ymd >= ?1 ORDER BY created_ms DESC LIMIT 2000",
+            [.Int(min_ymd.to_i64())],
+        )?
+    }
     let out: Vec<CastSummonRow> = []
     for i in 0..rows.len() {
         out.push(CastSummonRow {
@@ -125,10 +129,14 @@ priv fn cast_load_summons(mut db: bsqlite.Database, min_ymd: u32) -> Vec<CastSum
 }
 
 priv fn cast_query_focus_sessions(mut db: bsqlite.Database, min_ymd: u32) -> Vec<CastFocusSession> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.query_params(
-        "SELECT start_ms, end_ms, duration_ms, day_ymd, app_name, bundle_id, via_cast, end_reason FROM cast_focus_sessions WHERE day_ymd >= ?1 ORDER BY end_ms DESC LIMIT 5000",
-        [.Int(min_ymd.to_i64())],
-    )?
+    let rows = if min_ymd == 0u32 {
+        db.query("SELECT start_ms, end_ms, duration_ms, day_ymd, app_name, bundle_id, via_cast, end_reason FROM cast_focus_sessions ORDER BY end_ms DESC LIMIT 20000")?
+    } else {
+        db.query_params(
+            "SELECT start_ms, end_ms, duration_ms, day_ymd, app_name, bundle_id, via_cast, end_reason FROM cast_focus_sessions WHERE day_ymd >= ?1 ORDER BY end_ms DESC LIMIT 5000",
+            [.Int(min_ymd.to_i64())],
+        )?
+    }
     let out: Vec<CastFocusSession> = []
     for i in 0..rows.len() {
         out.push(CastFocusSession {

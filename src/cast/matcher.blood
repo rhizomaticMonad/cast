@@ -315,6 +315,62 @@ priv fn cast_parse_u64_or(s: str, fallback: u64) -> u64 {
     }
 }
 
+/// Parses `hex_mac_cast_list_targets` 5-column TSV (`wid\tpid\tbundle_id\tapp_name\ttitle`)
+/// into deduplicated app and open-window targets with `bundle_id` preserved on every target.
+priv fn cast_parse_targets_tsv(tsv: str) -> Vec<CastTarget> {
+    let out: Vec<CastTarget> = []
+    let seen_apps: Vec<str> = []
+    for line in tsv.lines() {
+        if line.is_empty() { continue }
+        let cols = line.split("\t")
+        if cols.len() < 5u64 { continue }
+        let wid = cast_parse_u64_or(cols[0], 0u64)
+        let pid = cast_parse_i64_or(cols[1], 0i64)
+        let bundle_id = cols[2].trim().clone()
+        let owner = cols[3].trim().clone()
+        let title = cols[4].trim().clone()
+        if owner.is_empty() { continue }
+        let owner_low = cast_lower_ascii(owner)
+        if cast_is_self_app(owner_low) { continue }
+
+        let app_seen = for sa in seen_apps {
+            if sa == owner_low { break true }
+        } else {
+            false
+        }
+        if !app_seen {
+            seen_apps.push(owner_low.clone())
+            out.push(CastTarget {
+                kind: CAST_KIND_APP,
+                pid,
+                wid,
+                app_name: owner.clone(),
+                title: "",
+                bundle_id: bundle_id.clone(),
+                keys: cast_keys_for_app(owner),
+            })
+        }
+
+        let tc = cast_compact(title)
+        if wid > 0u64 && tc.len() >= 3u64 && tc != cast_compact(owner) {
+            let wks: Vec<str> = [tc]
+            for tok in cast_tokens(title) {
+                if tok.len() >= 4u64 { cast_push_unique(mut wks, tok) }
+            }
+            out.push(CastTarget {
+                kind: CAST_KIND_WINDOW,
+                pid,
+                wid,
+                app_name: owner,
+                title,
+                bundle_id,
+                keys: wks,
+            })
+        }
+    }
+    out
+}
+
 /// Parses `hex_mac_screen_list_windows` 8-column TSV (`wid\tpid\tx\ty\tw\th\towner\ttitle`)
 /// into deduplicated app and open-window targets, skipping Hex/Cast self windows.
 priv fn cast_parse_windows_tsv(tsv: str) -> Vec<CastTarget> {

@@ -115,6 +115,8 @@ priv struct SettingsSnap {
     paste_last_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     cancel_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     cancel_uses_escape: bool = true
+    cast_enabled: bool = false
+    cast_hotkey: HotkeyBinding = HotkeyBinding { opt: .Left, mode: .Hold }
     commands_enabled: bool = true
     spoken_symbols_enabled: bool = false
     stop_phrase_enabled: bool = false

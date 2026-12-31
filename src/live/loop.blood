@@ -396,8 +396,10 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         app.hud.preview_until_ns = 0
         app.history.dirty = true
     }
+    if app.hud.cast_toast_until_ns != 0 && now_ns >= app.hud.cast_toast_until_ns { app.hud.cast_toast_until_ns = 0 }
     let notice_expired = hud_notice_step(mut app.hud, now_ns)
     let preview_now = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
+    let cast_hud_now = hud_cast_mode_override(app.hud, now_ns)
     // Stale sample words must never flash on the next real dictation.
     if st.preview_was && !preview_now {
         st.live_cap.clear()
@@ -406,7 +408,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         st.preview_sample = ""
     }
     st.preview_was = preview_now
-    let eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview)
+    let eff_mode = if cast_hud_now { HudMode.Listening } else { effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview) }
     let reveal_now = !(eff_mode is .Hidden) && !app.hud.visible
     let mv = if app.hud.visible { app.hud.pending_move } else { HudMove.None }
     app.hud.pending_move = .None
@@ -465,7 +467,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     app.hud.live_words_available = preview_now || (app.settings.live_words_available && !(app.models.live_words_mode() is .Off))
     app.hud.live_words_rim = app.settings.live_words_rim
     let real_mode = app.hud.mode
-    if preview_now {
+    if preview_now || cast_hud_now {
         app.hud.mode = eff_mode
         app.hud.shown_text = ""
     }
@@ -503,7 +505,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     let base_cy_h: f32 = if app.hud.caption_above { h_pt_h - app.hud.pill_bottom_inset_pt - ph_h } else { HUD_PILL_EDGE_INSET_PT + ph_h }
     let cy_h = base_cy_h + (if app.hud.caption_above { pose_h.dy } else { 0.0 - pose_h.dy })
     let u_h = st.scope.uniforms(app.hud.scale)
-    let interactive_pill = !preview_now && (app.hud.mode is .Listening) && (app.machine.phase is .Recording)
+    let interactive_pill = !preview_now && !cast_hud_now && (app.hud.mode is .Listening) && (app.machine.phase is .Recording)
     if moved_screen || st.pill_ctrls.gen != app.machine.gen {
         st.pill_ctrls.reset()
         st.pill_ctrls.gen = app.machine.gen

@@ -283,6 +283,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.page_scroll = 0.0
         wheel_cancel_all(mut st.wheel)
         st.clear_confirm = false
+        st.cast_ui.clear_confirm = false
         st.confirm_delete_model_path = ""
         st.backup_menu.close()
         st.labs_ui.dragging_hud_gap = false
@@ -563,7 +564,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
                 } else { .None }
             }
             WindowTab.Labs => if code == 27i32 { .Close } else { .None }
-            WindowTab.Cast => if code == 27i32 { .Close } else { .None }
+            WindowTab.Cast => if code == 27i32 { if st.cast_ui.clear_confirm { .Cast { act: .CancelClear } } else { .Close } } else { .None }
         }
     }
     .None

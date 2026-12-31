@@ -28,6 +28,13 @@ priv fn hud_notice_active(hud: LiveHudState, now_ns: u64) -> bool {
     hud.notice_until_ns > now_ns && hud.notice_text.len() > 0
 }
 
+/// True while Cast owns the HUD pill (active listen or brief snap/miss/error toast)
+/// without entering Appearance preview mode.
+@budget(max_heap_allocs: 0)
+priv fn hud_cast_mode_override(hud: LiveHudState, now_ns: u64) -> bool {
+    (hud.mode is .Hidden) && (hud.cast_active || (hud.cast_toast_until_ns > now_ns && hud_notice_active(hud, now_ns)))
+}
+
 /// Opacity in `[0, 1]` for the active notice, fading out over its final 180 ms.
 @budget(max_heap_allocs: 0)
 priv fn hud_notice_alpha(hud: LiveHudState, now_ns: u64) -> f32 {

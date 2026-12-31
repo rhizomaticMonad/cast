@@ -115,6 +115,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
         finish_history_decode(mut app, job, false, reason, 0, mut db)
     }
     while asr_poller_next(mut poller, asr) is .Some(ae) {
+        if cast_handle_asr_event(mut app, ae, now_ns, mut db) { continue }
         if ae.kind is .OfflineFinal || ae.kind is .OfflineError {
             if app.meetings.in_flight == .Some(ae.job_id) {
                 on_meeting_asr_result(mut app.meetings, ae.job_id, ae.text, ae.kind is .OfflineFinal, app.machine.replacements.view_of(), host_epoch_ms().to_u64())
@@ -151,7 +152,6 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                 events.push(Event.ErrorOccurred { message: "Model load failed", t_ns: now_ns })
             }
             HostAsrKind.StreamPartial => {
-                if cast_handle_asr_event(mut app, ae, now_ns, mut db) { continue }
                 if ae.job_id != app.machine.gen || !app.machine.stream_started { continue }
                 app.hud.last_asr_ms = (ae.elapsed_us / 1000).to_i64()
                 accept_partial(app, ae, now_ns, mut events)
@@ -190,6 +190,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
     if app.models.draft_failed && dh != 0 && dh != asr { app.models.draft_failed = false }
     if dh != 0 && dh != asr {
         while asr_poller_next(mut poller, dh) is .Some(de) {
+            if cast_handle_asr_event(mut app, de, now_ns, mut db) { continue }
             match de.kind {
                 HostAsrKind.ModelReady => {
                     app.models.draft_ready = true
@@ -209,7 +210,6 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                     break
                 }
                 HostAsrKind.StreamPartial => {
-                    if cast_handle_asr_event(mut app, de, now_ns, mut db) { continue }
                     accept_partial(app, de, now_ns, mut events)
                 }
                 _ => ()

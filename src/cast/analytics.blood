@@ -70,6 +70,8 @@ priv struct CastAnalytics {
     avg_snap_ms: u64 = 0u64
     fastest_snap_ms: u64 = 0u64
     unique_apps: u64 = 0u64
+    prev_focus_ms: u64 = 0u64
+    prev_casts: u64 = 0u64
     focus_delta: CastDelta = CastDelta {}
     cast_delta: CastDelta = CastDelta {}
     bars: Vec<CastBar> = []
@@ -80,12 +82,15 @@ priv struct CastAnalytics {
 
 priv fn cast_compute_delta(cur: u64, prev: u64, min_prev: u64) -> CastDelta {
     if prev == 0u64 && cur == 0u64 { return CastDelta {} }
-    if prev == 0u64 { return CastDelta { kind: .New, diff_i64: cur.to_i64() } }
-    let diff = cur.to_i64() - prev.to_i64()
-    if prev < min_prev {
+    let max_i64 = std.i64.MAX.to_u64()
+    let ci: i64 = if cur > max_i64 { std.i64.MAX } else { cur.to_i64() }
+    let pi: i64 = if prev > max_i64 { std.i64.MAX } else { prev.to_i64() }
+    if prev == 0u64 { return CastDelta { kind: .New, diff_i64: ci } }
+    let diff = ci - pi
+    if prev < min_prev || pi <= 0i64 {
         return CastDelta { kind: .Value, diff_i64: diff }
     }
-    let raw_pct = (diff * 100i64) / prev.to_i64()
+    let raw_pct = (diff * 100i64) / pi
     let pct = if raw_pct > 999i64 { 999i32 } else if raw_pct < -999i64 { -999i32 } else { raw_pct.to_i32() }
     CastDelta { kind: .Value, diff_i64: diff, pct_i32: pct }
 }
@@ -282,12 +287,14 @@ priv fn cast_build_analytics(
         }
     }
 
-    // Fold live active session into Today/All views without writing to SQLite
+    // Fold live active session into Today/All views without writing to SQLite.
+    // Bucket into `active.start_ms`'s hour so closing a multi-hour session never jumps bars.
     if active.state == .Tracking && !active.app_name.is_empty() && active.active_ms > 0u64 {
         cur_focus += active.active_ms
         cast_add_app_row(mut app_rows, active.app_name, active.active_ms, 0u64, true)
         if range is .Today {
-            let hr = cast_hour_from_epoch_ms(now_ms, tz_offset_secs)
+            let bucket_ms = if active.day_ymd == today && active.start_ms > 0u64 { active.start_ms } else { now_ms }
+            let hr = cast_hour_from_epoch_ms(bucket_ms, tz_offset_secs)
             if hr < bars.len() { bars[hr].focus_ms += active.active_ms }
         } else if !bars.is_empty() {
             bars[bars.len() - 1u64].focus_ms += active.active_ms
@@ -350,6 +357,8 @@ priv fn cast_build_analytics(
         avg_snap_ms: if snap_cnt > 0u64 { snap_sum / snap_cnt } else { 0u64 },
         fastest_snap_ms: fast_ms,
         unique_apps: app_rows.len(),
+        prev_focus_ms: prev_focus,
+        prev_casts: prev_casts,
         focus_delta: if range is .All { CastDelta {} } else { cast_compute_delta(cur_focus, prev_focus, 900_000u64) },
         cast_delta: if range is .All { CastDelta {} } else { cast_compute_delta(cur_casts, prev_casts, 5u64) },
         bars,

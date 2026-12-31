@@ -210,6 +210,7 @@ test "local_api_route control Ctl lines all parse to expected CtlCommand variant
     lapi_assert_window_tab("modes", WindowTab.Modes, caps)
     lapi_assert_window_tab("replacements", WindowTab.Modes, caps)
     lapi_assert_window_tab("labs", WindowTab.Labs, caps)
+    lapi_assert_window_tab("cast", WindowTab.Cast, caps)
     let bad_win = parse_ctl_command(lapi_expect_ctl_line("{\"command\":\"window.open\",\"args\":{\"tab\":\"bogus\"}}", caps))
     assert bad_win is CtlCommand.Invalid
     assert parse_ctl_command("window") is .OpenWindow { tab } && tab == WindowTab.General

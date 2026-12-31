@@ -287,7 +287,7 @@ priv fn local_api_route(method_and_path: str, body: str, capabilities_json: str)
 
 priv fn local_api_capabilities_json_for(overlays: bool) -> str {
     if overlays {
-        "{\"version\":${LOCAL_API_VERSION},\"features\":[\"dictation\",\"meetings\",\"mcp\",\"screenshots\",\"screen_recording\",\"ocr\",\"annotations\",\"router\",\"paste_picker\",\"modes\",\"history_v1\"]}"
+        "{\"version\":${LOCAL_API_VERSION},\"features\":[\"dictation\",\"meetings\",\"mcp\",\"screenshots\",\"screen_recording\",\"ocr\",\"annotations\",\"router\",\"paste_picker\",\"modes\",\"cast\",\"history_v1\"]}"
     } else {
         "{\"version\":${LOCAL_API_VERSION},\"features\":[\"dictation\",\"meetings\",\"mcp\",\"router\",\"paste_picker\",\"modes\",\"history_v1\"]}"
     }

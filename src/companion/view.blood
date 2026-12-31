@@ -374,7 +374,7 @@ priv fn build_companion_frame(
         }
         WindowTab.Modes => draw_modes_pane(mut fb, mut tb, st.width, st.height, st.page_scroll, st.window_active, st.blink, st.pointer, st.status_note, st.modes, full, pal)
         WindowTab.Labs => draw_labs_pane(mut fb, mut tb, st, snap, full, pal)
-        WindowTab.Cast => draw_cast_pane(mut fb, mut tb, st, full, pal)
+        WindowTab.Cast => draw_cast_pane(mut fb, mut tb, st, snap, full, pal)
     }
     // Crisp 0.5 pt border around the inset content sheet so scrolled cards stay cleanly framed.
     fb.quads.push(ui.engine.quad(page, full, ui.engine.QUAD_RECT, 0u32, DS_R_BODY, 0.5, ui.Color.clear(), pal.split_divider, 0.0, 0.0, 0.0, 1.0))

@@ -155,6 +155,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 4u64, "camera.viewfinder", "Captures", "Pane · ${p.primary_chord("6")}", .SwitchTab { tab: .Captures }, "screenshots")
     fp_push(mut out, q_low, 4u64, "slider.horizontal.3", "Modes", "Pane · ${p.primary_chord("7")}", .SwitchTab { tab: .Modes })
     fp_push_kw(mut out, q_low, 4u64, "flask", "Labs", "Pane · ${p.primary_chord("8")}", .SwitchTab { tab: .Labs }, "experimental")
+    fp_push_kw(mut out, q_low, 4u64, "bolt", "Cast", "Pane · ${p.primary_chord("9")}", .SwitchTab { tab: .Cast }, "switch window app launcher focus timer")
     fp_push_kw(mut out, q_low, 4u64, "keyboard", "Dictation shortcut", "General", .SwitchTab { tab: .General }, "hotkey keybind trigger key chord push-to-talk")
     fp_push_kw(mut out, q_low, 3u64, "hand.tap", "Shortcut behavior", "General", .SwitchTab { tab: .General }, "hold tap double-tap hotkey keybind trigger")
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
@@ -190,6 +191,14 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     }
     fp_push_kw(mut out, q_low, 3u64, "sun.max", "Switch light / dark appearance", "Action", .CycleAppearance, "theme dark light")
     fp_push_kw(mut out, q_low, 3u64, "keyboard", "Keyboard shortcuts", "Action · ${p.primary_chord("/")}", .OpenShortcuts, "hotkey hotkeys keybinds cheatsheet")
+    if !(p is .Linux) {
+        fp_push_kw(mut out, q_low, 2u64, "bolt", "Enable Cast", "Cast", .SwitchTab { tab: .Cast }, "voice app switcher window")
+        fp_push_kw(mut out, q_low, 2u64, "keyboard", "Cast shortcut", "Cast", .SwitchTab { tab: .Cast }, "hotkey keybind trigger")
+        fp_push_kw(mut out, q_low, 2u64, "timer", "Focus timer scope", "Cast", .SwitchTab { tab: .Cast }, "duration tracking summoned all apps")
+        fp_push_kw(mut out, q_low, 2u64, "pause.circle", "Auto-pause on idle", "Cast", .SwitchTab { tab: .Cast }, "idle sleep lock lid")
+        fp_push_kw(mut out, q_low, 2u64, "menubar.rectangle", "Menu bar timer", "Cast", .SwitchTab { tab: .Cast }, "elapsed minutes status bar")
+    }
+    fp_push_kw(mut out, q_low, 2u64, "lock", "Keep double-tap locked", "Cast", .SwitchTab { tab: .Cast }, "escape hands-free dictation lock")
     if st.hex_import_available {
         fp_push_kw(mut out, q_low, 3u64, "square.and.arrow.down", "Import from Hex 3", "Action", .ImportFromHex, "migrate history settings vocabulary routing")
     }

@@ -70,27 +70,86 @@ test "cast SQLite schema, settings, crash recovery, and rolling analytics roundt
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let cfg = cast_load_settings(mut db)
-        assert cfg.enabled && cfg.focus_scope == CAST_SCOPE_SUMMONED && cfg.lock_immune_to_escape
+        assert !cfg.enabled && cfg.focus_scope == CAST_SCOPE_SUMMONED && !cfg.lock_immune_to_escape
+        cfg.enabled = true
         cfg.focus_scope = CAST_SCOPE_ALL
         cfg.idle_sec = 120u32
+        cfg.lock_immune_to_escape = true
         cast_save_settings(mut db, cfg)
         let cfg2 = cast_load_settings(mut db)
-        assert cfg2.focus_scope == CAST_SCOPE_ALL && cfg2.idle_sec == 120u32
+        assert cfg2.enabled && cfg2.focus_scope == CAST_SCOPE_ALL && cfg2.idle_sec == 120u32 && cfg2.lock_immune_to_escape
 
         let now_ms: u64 = 1_760_000_000_000u64
         let today = cast_ymd_from_epoch_ms(now_ms, 0i64)
         let yest = cast_shift_ymd(today, -1i64)
+        let old = cast_shift_ymd(today, -120i64)
         cast_record_summon(mut db, now_ms - 5_000u64, today, "Obsidian", "md.obsidian", "obs", true, 420u64)
         cast_record_summon(mut db, now_ms - 90_000_000u64, yest, "Safari", "com.apple.Safari", "saf", true, 500u64)
+        cast_record_summon(mut db, now_ms - 10_368_000_000u64, old, "Notes", "com.apple.Notes", "notes", false, 600u64)
         cast_save_live_checkpoint(mut db, CastFocusLive { start_ms: now_ms - 60_000u64, last_ms: now_ms - 10_000u64, active_ms: 50_000u64, day_ymd: today, app_name: "Obsidian", bundle_id: "md.obsidian", via_cast: true })
         cast_recover_live_checkpoint(mut db)
 
         let sums = cast_load_summons(mut db, yest)
+        let all_sums = cast_load_summons(mut db, 0u32)
         let sess = cast_load_focus_sessions(mut db, yest)
         assert sums.len() == 2u64
+        assert all_sums.len() == 3u64
         assert sess.len() == 1u64 && sess[0].end_reason == CAST_END_CRASH
         let an = cast_build_analytics(.Today, sums.view_of(), sess.view_of(), CastFocusTracker {}, now_ms, 0i64, false, 0u8)
         assert an.total_casts == 1u64 && an.total_midword == 1u64 && an.total_focus_ms == 50_000u64
-        assert an.focus_delta.kind == .New && an.fastest_snap_ms == 420u64
+        assert an.focus_delta.kind == .New && an.fastest_snap_ms == 420u64 && an.prev_casts == 1u64
+        let an_all = cast_build_analytics(.All, all_sums.view_of(), sess.view_of(), CastFocusTracker {}, now_ms, 0i64, true, 1u8)
+        assert an_all.total_casts == 3u64 && an_all.timeline.len() == 3u64
+        let an7 = cast_build_analytics(.Days7, all_sums.view_of(), sess.view_of(), CastFocusTracker {}, now_ms, 0i64, false, 2u8)
+        assert an7.total_casts == 2u64 && an7.timeline.len() == 1u64
+        let an30 = cast_build_analytics(.Days30, all_sums.view_of(), sess.view_of(), CastFocusTracker {}, now_ms, 0i64, false, 0u8)
+        assert an30.total_casts == 2u64
     }
+}
+
+test "cast_parse_targets_tsv preserves bundle_id for windows and zero-window running apps" {
+    let tsv = "101\t42\tmd.obsidian\tObsidian\tArchitecture Notes\n0\t55\tcom.apple.Music\tMusic\t\n0\t99\tcom.kitlangton.blood-hex.dev\tBlood Hex Dev\t\n"
+    let targets = cast_parse_targets_tsv(tsv)
+    assert targets.len() == 3u64
+    assert targets[0].kind == CAST_KIND_APP && targets[0].bundle_id == "md.obsidian" && targets[0].wid == 101u64
+    assert targets[1].kind == CAST_KIND_WINDOW && targets[1].bundle_id == "md.obsidian"
+    assert targets[2].kind == CAST_KIND_APP && targets[2].bundle_id == "com.apple.Music" && targets[2].wid == 0u64
+}
+
+test "cast_focus combined pause mask clamps idle backdate and covers scope/midnight/sleep/shift(0)" {
+    assert cast_shift_ymd(0u32, -7i64) == 0u32
+    let t0: u64 = 1_700_000_000_000u64
+    let ymd = cast_ymd_from_epoch_ms(t0, 0i64)
+
+    // Combined lock + idle must clamp duration to last real input.
+    let f = CastFocusTracker {}
+    cast_focus_on_summon(mut f, "Safari", "com.apple.Safari", t0, ymd, CAST_SCOPE_SUMMONED)
+    assert cast_focus_step(mut f, "Safari", "com.apple.Safari", 0u64, 0u64, 60u32, t0 + 10_000u64, 0i64, CAST_SCOPE_SUMMONED) is .None
+    let both = cast_focus_step(mut f, "Safari", "com.apple.Safari", CAST_PAUSE_LOCK, 65_000u64, 60u32, t0 + 70_000u64, 0i64, CAST_SCOPE_SUMMONED)
+    assert both is .Some(s) && s.duration_ms == 5_000u64
+
+    // Pending promotes to Tracking after 2s in All Apps mode; sleep gap closes with CAST_END_SLEEP.
+    let fa = CastFocusTracker {}
+    assert cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0, 0i64, CAST_SCOPE_ALL) is .None
+    assert fa.state == .Pending
+    assert cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0 + 3_000u64, 0i64, CAST_SCOPE_ALL) is .None
+    assert fa.state == .Tracking && fa.active_ms == 3_000u64
+    let sleep_c = cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0 + 63_000u64, 0i64, CAST_SCOPE_ALL)
+    assert sleep_c is .Some(ss) && ss.end_reason == CAST_END_SLEEP && ss.duration_ms == 3_000u64
+    assert fa.state == .Idle && fa.active_ms == 0u64
+
+    // Midnight rollover emits the previous day's session.
+    let fm = CastFocusTracker {}
+    let pre_mid: u64 = 1_760_054_395_000u64
+    let d1 = cast_ymd_from_epoch_ms(pre_mid, 0i64)
+    cast_focus_on_summon(mut fm, "Notes", "com.apple.Notes", pre_mid, d1, CAST_SCOPE_SUMMONED)
+    let split = cast_focus_step(mut fm, "Notes", "com.apple.Notes", 0u64, 0u64, 300u32, pre_mid + 10_000u64, 0i64, CAST_SCOPE_SUMMONED)
+    assert split is .Some(ms) && ms.end_reason == CAST_END_MIDNIGHT && ms.day_ymd == d1
+    assert fm.day_ymd != d1 && fm.state == .Tracking
+
+    // CAST_SCOPE_OFF closes any active session and transitions to Off.
+    cast_focus_on_summon(mut fa, "Xcode", "com.apple.dt.Xcode", t0 + 64_000u64, ymd, CAST_SCOPE_ALL)
+    assert cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0 + 67_000u64, 0i64, CAST_SCOPE_ALL) is .None
+    let off = cast_focus_step(mut fa, "Xcode", "com.apple.dt.Xcode", 0u64, 0u64, 300u32, t0 + 68_000u64, 0i64, CAST_SCOPE_OFF)
+    assert off is .Some(os) && os.duration_ms == 3_000u64 && fa.state == .Off
 }

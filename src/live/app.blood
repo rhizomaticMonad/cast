@@ -62,6 +62,8 @@ pub struct LiveHudState {
     priv haptics_enabled: bool = true
     priv preview_until_ns: u64 = 0
     priv preview_start_ns: u64 = 0
+    priv cast_active: bool = false
+    priv cast_toast_until_ns: u64 = 0
     priv last_asr_ms: i64 = 0
     priv last_cleanup_ms: i64 = 0
     priv last_raw_asr: str = ""
@@ -398,7 +400,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             app.hud.preview_sync_pending = false
             sync_live_preview_mode(mut app)
         }
-        let hk_swallow_esc = (app.capture.phase is .Countdown && !app.settings.recorder.active)
+        let hk_swallow_esc = ((app.capture.phase is .Countdown || app.cast.active) && !app.settings.recorder.active)
             || escape_should_swallow(hk_active_matcher(app.settings), EscapeEnv { phase: app.machine.phase, paused: app.settings.pause.is_suspended(), recording_hotkey: app.settings.recorder.active, auto_submit_pending: app.auto_submit.is_pending(), now_ns: pre_ns, cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape, lock_immune_to_escape: app.settings.lock_immune_to_escape })
         if hk_swallow_esc != last_hk_active {
             host_hotkey_set_active(hk, hk_swallow_esc)
@@ -417,10 +419,11 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if comp_open { 32 } else { 0 }, zero_host_event())
             let preview_hud = pre_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
+            let cast_hud = hud_cast_mode_override(app.hud, pre_ns)
+            let pre_eff_mode = if cast_hud { HudMode.Listening } else { effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview) }
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
             let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
-            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.cast.active || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
+            let fast = app.hud.visible || preview_hud || cast_hud || settings_live || is_act || app.cast.active || app.cast.finalizing || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
                 app.history.onboarding.active
@@ -532,7 +535,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
 
         // Already captured speech must invalidate any speculative final BEFORE
         // a key-up (or a menu/ctl stop) from the same UI poll can paste it.
-        let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail || app.cast.active
+        let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
         let mtg_rec = app.meetings.menu_state is .Recording
         let annot_rec = app.annot.phase is .Recording
         let rec_mic_guard = live_mic_active(app)
@@ -545,8 +548,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             MicAuth.NotDetermined
         }
         app.settings.secure_input_active = host_hotkey_secure_input_active()
-        app.audio.tap_open = mtg_rec || annot_rec
+        app.audio.tap_open = mtg_rec || annot_rec || app.cast.active
         let live_peak = audio_drain_tick(mut app.audio, is_rec, now_ns, mut events)
+        if app.cast.active { cast_append_tap_audio(mut app.cast, app.audio.tap_16k.view_of()) }
         if audio_backup_take_replayed(mut app.audio) { app.machine.total_samples = 0 }
         live_poll_backup_notice(mut app, now_ns)
         // Keep the smoothed mic meter alive while recording a meeting even when the main window is closed.
@@ -676,7 +680,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         live_step_post_paste(mut app, mut loop_st.corr_watch, now_ns, mut db)
         if std.os.linux() && app.hud.layer_shell {
             let wl_preview = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let wl_eff = effective_hud_mode(app.hud.mode, app.settings.hud_visible, wl_preview, app.history.appearance.state, app.settings.live_preview)
+            let wl_cast = hud_cast_mode_override(app.hud, now_ns)
+            let wl_eff = if wl_cast { HudMode.Listening } else { effective_hud_mode(app.hud.mode, app.settings.hud_visible, wl_preview, app.history.appearance.state, app.settings.live_preview) }
             let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
             let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
             if wl_reveal || wl_anchor_flip {

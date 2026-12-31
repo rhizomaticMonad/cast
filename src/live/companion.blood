@@ -135,6 +135,8 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         paste_last_hotkey: ls.paste_last_binding,
         cancel_hotkey: ls.cancel_binding,
         cancel_uses_escape: ls.cancel_uses_escape,
+        cast_enabled: ls.cast_enabled,
+        cast_hotkey: ls.cast_binding,
         commands_enabled: ls.commands_enabled,
         spoken_symbols_enabled: ls.spoken_symbols_enabled,
         stop_phrase_enabled: ls.stop_phrase_enabled,
@@ -444,6 +446,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         app.settings.perms_checked_ns = 0
         let _ = refresh_perms(mut app.settings, 1)
         if tab is .Meetings { refresh_meetings_ui(mut app, 0) }
+        if tab is .Cast { cast_sync_view(mut app.cast, mut app.history, app.history.cast_ui.now_ms) }
         app.history.stop_phrase_text = app.settings.stop_phrase_text.clone()
         app.history.labs_ui.sync_from(app.settings.labs_texts)
         sync_modes_and_vocab_ui(mut app, mut db)

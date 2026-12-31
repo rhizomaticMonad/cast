@@ -431,6 +431,7 @@ test "Shortcuts sheet marks only the 12 configurable Global rows with a slot" {
         .Primary,
         .PasteLast,
         .Cancel,
+        .Cast,
         .CapToolbar,
         .CapArea,
         .CapRepeatArea,
