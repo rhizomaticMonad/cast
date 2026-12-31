@@ -49,3 +49,80 @@ test "escape immunity defaults false on raw HotkeyMatcher so upstream Escape can
     assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 100_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
     assert !hm.locked_hands_free
 }
+
+test "DoubleTap stray chord survives and clean release stops" {
+    let hm = HotkeyMatcher.new(HotkeyBinding { opt: .Right, mode: .DoubleTap })
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100_000_000 }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 160_000_000 }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 280_000_000 }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 330_000_000 }, false) is HotkeyAction.Start
+    assert hm.locked_hands_free
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 1_000_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: 1_040_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 1_100_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 2_000_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_060_000_000 }, true) is HotkeyAction.Stop
+    assert !hm.locked_hands_free
+}
+
+test "externally locked Hold and Tap honor lock_immune_to_escape" {
+    let h_hold = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .Hold }, true)
+    h_hold.locked_hands_free = true
+    h_hold.lock_immune_to_escape = true
+    assert h_hold.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 100_000_000 }, true) is HotkeyAction.None
+    assert h_hold.locked_hands_free
+
+    let h_tap = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .Tap }, true)
+    h_tap.lock_immune_to_escape = true
+    assert h_tap.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 100_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
+}
+
+test "ehk_set_bindings preserves lock_immune_to_escape and non-owner chord dirties unlock_tap_armed" {
+    let extra_b = HotkeyBinding { opt: .Right, shift: .Left, mode: .Hold }
+    let primary_b = HotkeyBinding { opt: .Right, mode: .DoubleTap }
+    let extras: Vec<HotkeyBinding> = [extra_b]
+    let ls = ehk_test_ls(primary_b, extras)
+    ls.lock_immune_to_escape = true
+    ehk_set_bindings(mut ls.extra_hotkeys, extras.view_of(), false, false, true, true)
+    assert ls.extra_hotkeys.matchers.len() == 1u64
+    assert ls.extra_hotkeys.matchers[0].lock_immune_to_escape
+
+    // Lock primary via double-tap, hold Right Option (arms unlock_tap_armed), tap Left Shift (extra chord).
+    let (a1, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 100_000_000 }, false, false)
+    assert a1 is HotkeyAction.None
+    let _ = hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 160_000_000 }, false, false)
+    let (a2, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 280_000_000 }, false, false)
+    assert a2 is HotkeyAction.None
+    let (a2u, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 330_000_000 }, false, false)
+    assert a2u is HotkeyAction.Start
+    assert ls.matcher.locked_hands_free
+    let _ = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 1_000_000_000 }, true, true)
+    assert ls.matcher.unlock_tap_armed
+    let (a3, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: 1_040_000_000 }, true, true)
+    assert a3 is HotkeyAction.None
+    assert ls.matcher.dirtied_by_other_key
+    let (a4, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 1_080_000_000 }, true, true)
+    assert a4 is HotkeyAction.None
+    let (a5, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 1_120_000_000 }, true, true)
+    assert a5 is HotkeyAction.None
+    assert ls.matcher.locked_hands_free
+
+    // hk_reset_idle clears stale unlock_tap_armed so releasing later never stops while idle.
+    ls.matcher.unlock_tap_armed = true
+    ls.matcher.chord_held = true
+    ls.matcher.dirtied_by_other_key = false
+    hk_reset_idle(mut ls)
+    assert !ls.matcher.unlock_tap_armed
+    assert ls.matcher.dirtied_by_other_key
+}
+
+test "compute_hotkey_wake_filter unions bare modifiers instead of requiring both" {
+    let ls = ehk_test_ls(HotkeyBinding { opt: .Right, mode: .HoldOrDoubleTap }, [])
+    ls.cast_enabled = true
+    ls.cast_binding = HotkeyBinding { opt: .Left, mode: .Hold }
+    let wf = compute_hotkey_wake_filter_for(ls, false, false, false, CaptureSettings {}, false)
+    assert !wf.wake_all
+    assert (wf.bare_mod_spec & 0x1FFu64) == (MOD_L_OPT | MOD_R_OPT).to_u64()
+    assert ((wf.bare_mod_spec >> 16) & 0x1FFu64) == 0u64
+}

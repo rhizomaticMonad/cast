@@ -159,9 +159,15 @@ priv fn capture_slot_conflict_in(
 priv fn capi_opt_conflict(
     slot: ShortcutSlot, binding: Option<HotkeyBinding>, primary: HotkeyBinding, extras: [HotkeyBinding],
     paste_last: Option<HotkeyBinding>, cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings,
+    cast_binding: Option<HotkeyBinding>,
 ) -> str {
     match binding {
-        .Some(b) => capture_slot_conflict_in(slot, b, primary, extras, paste_last, cancel, cap_cfg) ?? ""
+        .Some(b) => {
+            if cast_binding is .Some(cb) && slot != ShortcutSlot.Cast && hotkey_chords_conflict(b, cb) {
+                return ShortcutSlot.Cast.label()
+            }
+            capture_slot_conflict_in(slot, b, primary, extras, paste_last, cancel, cap_cfg) ?? ""
+        }
         .None => ""
     }
 }
@@ -175,12 +181,19 @@ priv fn capture_intro_conflicts(
     primary: HotkeyBinding, extras: [HotkeyBinding], paste_last: Option<HotkeyBinding>,
     cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings, is_macos: bool,
 ) -> CaptureIntroConflicts {
-    let area = capi_opt_conflict(ShortcutSlot.CapArea, cap_cfg.area_hotkey, primary, extras, paste_last, cancel, cap_cfg)
-    let text = capi_opt_conflict(ShortcutSlot.CapOcr, cap_cfg.text_hotkey, primary, extras, paste_last, cancel, cap_cfg)
-    let win = capi_opt_conflict(ShortcutSlot.CapWindow, cap_cfg.window_hotkey, primary, extras, paste_last, cancel, cap_cfg)
-    let scr = capi_opt_conflict(ShortcutSlot.CapScreen, cap_cfg.screen_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    capture_intro_conflicts_with_cast(primary, extras, paste_last, cancel, cap_cfg, is_macos, .None)
+}
+
+priv fn capture_intro_conflicts_with_cast(
+    primary: HotkeyBinding, extras: [HotkeyBinding], paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings, is_macos: bool, cast_binding: Option<HotkeyBinding>,
+) -> CaptureIntroConflicts {
+    let area = capi_opt_conflict(ShortcutSlot.CapArea, cap_cfg.area_hotkey, primary, extras, paste_last, cancel, cap_cfg, cast_binding)
+    let text = capi_opt_conflict(ShortcutSlot.CapOcr, cap_cfg.text_hotkey, primary, extras, paste_last, cancel, cap_cfg, cast_binding)
+    let win = capi_opt_conflict(ShortcutSlot.CapWindow, cap_cfg.window_hotkey, primary, extras, paste_last, cancel, cap_cfg, cast_binding)
+    let scr = capi_opt_conflict(ShortcutSlot.CapScreen, cap_cfg.screen_hotkey, primary, extras, paste_last, cancel, cap_cfg, cast_binding)
     let still = if area.len() > 0 { area.clone() } else if text.len() > 0 { text.clone() } else if win.len() > 0 { win } else { scr }
-    let record = capi_opt_conflict(ShortcutSlot.CapRecord, cap_cfg.record_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let record = capi_opt_conflict(ShortcutSlot.CapRecord, cap_cfg.record_hotkey, primary, extras, paste_last, cancel, cap_cfg, cast_binding)
     let mac_takes = is_macos && (capi_opt_is_mac_sys(cap_cfg.area_hotkey) || capi_opt_is_mac_sys(cap_cfg.window_hotkey)
         || capi_opt_is_mac_sys(cap_cfg.screen_hotkey) || capi_opt_is_mac_sys(cap_cfg.text_hotkey))
     CaptureIntroConflicts { area, text, still, record, mac_takes }
@@ -189,7 +202,8 @@ priv fn capture_intro_conflicts(
 /// Refreshes in-memory Capture intro metadata from `app` with zero filesystem I/O.
 priv fn sync_capture_intro_mem(mut app: LiveRuntime, folder: str) {
     let extras = app.settings.extra_hotkeys.bindings()
-    let c = capture_intro_conflicts(app.settings.binding, extras.view_of(), app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings, std.os.macos())
+    let cb: Option<HotkeyBinding> = if app.settings.cast_enabled { .Some(app.settings.cast_binding) } else { .None }
+    let c = capture_intro_conflicts_with_cast(app.settings.binding, extras.view_of(), app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings, std.os.macos(), cb)
     app.history.captures.intro.rec_active = cap_phase_rec_active(app.capture.phase)
     app.history.captures.intro.still_conflict = c.still
     app.history.captures.intro.record_conflict = c.record

@@ -48,6 +48,19 @@ priv fn extra_hotkey_conflict_in(
     cancel: Option<HotkeyBinding>,
     cap_cfg: CaptureSettings,
 ) -> Option<str> {
+    extra_hotkey_conflict_all(cand, primary, extras, skip_extra, paste_last, cancel, cap_cfg, .None)
+}
+
+priv fn extra_hotkey_conflict_all(
+    cand: HotkeyBinding,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    skip_extra: Option<u64>,
+    paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>,
+    cap_cfg: CaptureSettings,
+    cast_binding: Option<HotkeyBinding>,
+) -> Option<str> {
     if hotkey_chords_conflict(cand, primary) { return .Some(ShortcutSlot.Primary.label()) }
     for i in 0..extras.len() {
         if skip_extra == .Some(i) { continue }
@@ -57,6 +70,7 @@ priv fn extra_hotkey_conflict_in(
     }
     if paste_last is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.PasteLast.label()) }
     if cancel is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cancel.label()) }
+    if cast_binding is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cast.label()) }
     if cap_cfg.toolbar_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapToolbar.label()) }
     if cap_cfg.area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapArea.label()) }
     if cap_cfg.repeat_area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapRepeatArea.label()) }
@@ -71,7 +85,8 @@ priv fn extra_hotkey_conflict_in(
 
 priv fn extra_hotkey_conflict(cand: HotkeyBinding, ls: LiveSettings, cap_cfg: CaptureSettings, skip_extra: Option<u64>) -> Option<str> {
     let extras = ls.extra_hotkeys.bindings()
-    extra_hotkey_conflict_in(cand, ls.binding, extras.view_of(), skip_extra, ls.paste_last_binding, ls.cancel_binding, cap_cfg)
+    let cb: Option<HotkeyBinding> = if ls.cast_enabled { .Some(ls.cast_binding) } else { .None }
+    extra_hotkey_conflict_all(cand, ls.binding, extras.view_of(), skip_extra, ls.paste_last_binding, ls.cancel_binding, cap_cfg, cb)
 }
 
 @budget(max_heap_allocs: 0)
@@ -236,6 +251,7 @@ priv fn ehk_set_bindings(
     active: bool,
     cancel_any_mode: bool,
     escape_cancels: bool,
+    lock_immune_to_escape: bool,
 ) {
     let prev_owner_binding: Option<HotkeyBinding> = if active {
         match bank.owner_extra_index() {
@@ -255,6 +271,7 @@ priv fn ehk_set_bindings(
         let m = HotkeyMatcher.synced(b, is_owner)
         m.cancel_any_mode = cancel_any_mode
         m.escape_cancels = escape_cancels
+        m.lock_immune_to_escape = lock_immune_to_escape
         next.push(m)
     }
     bank.matchers = move next
@@ -279,17 +296,23 @@ priv fn hk_any_chord_held(ls: LiveSettings) -> bool {
 /// Preserves `last_tap_ns` so a short first tap in `HoldOrDoubleTap` / `DoubleTap` still pairs.
 @budget(max_heap_allocs: 0)
 priv fn hk_reset_idle(mut ls: LiveSettings) {
+    ls.matcher.unlock_tap_armed = false
     if !ls.matcher.chord_held {
         ls.matcher.toggled_on = false
         ls.matcher.locked_hands_free = false
+    } else {
+        ls.matcher.dirtied_by_other_key = true
     }
     for i in 0..ls.extra_hotkeys.matchers.len() {
         let m = ls.extra_hotkeys.matchers[i]
+        m.unlock_tap_armed = false
         if !m.chord_held {
             m.toggled_on = false
             m.locked_hands_free = false
-            ls.extra_hotkeys.matchers[i] = m
+        } else {
+            m.dirtied_by_other_key = true
         }
+        ls.extra_hotkeys.matchers[i] = m
     }
     ls.extra_hotkeys.owner = HK_OWNER_NONE
 }
@@ -619,6 +642,10 @@ priv fn hk_step_matchers(
     if bank.owner_extra_index() is .Some(idx) {
         let m = bank.matchers[idx]
         if hk_matches_non_owner_binding(primary.binding, bank, eff_owner, m.binding, ev) {
+            if m.unlock_tap_armed && m.chord_held {
+                m.dirtied_by_other_key = true
+                bank.matchers[idx] = m
+            }
             return (.None, m.binding)
         }
         let act = m.step(ev, step_active)
@@ -627,6 +654,9 @@ priv fn hk_step_matchers(
         return (act, m.binding)
     }
     if hk_matches_non_owner_binding(primary.binding, bank, HK_OWNER_PRIMARY, primary.binding, ev) {
+        if primary.unlock_tap_armed && primary.chord_held {
+            primary.dirtied_by_other_key = true
+        }
         return (.None, primary.binding)
     }
     let act = primary.step(ev, step_active)
@@ -741,7 +771,7 @@ priv fn hk_encode_extra_swallow_chords(bank: ExtraHotkeyBank, primary: HotkeyBin
 /// Applies and persists a new `extra_dictation_hotkeys` list on `app`.
 priv fn set_live_extra_hotkeys(mut app: LiveRuntime, bindings: [HotkeyBinding], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     let active = app.machine.is_active()
-    ehk_set_bindings(mut app.settings.extra_hotkeys, bindings, active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+    ehk_set_bindings(mut app.settings.extra_hotkeys, bindings, active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape, app.settings.lock_immune_to_escape)
     app.settings.hk_wake.valid = false
     app.settings.hk_swallow.valid = false
     let enc = format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of())
@@ -754,7 +784,7 @@ priv fn prune_extra_hotkeys_for_primary(mut ls: LiveSettings, active: bool, mut 
     let cur = ls.extra_hotkeys.bindings()
     let kept = filter_extra_hotkeys_for_primary(cur.view_of(), ls.binding)
     if kept.len() == cur.len() { return false }
-    ehk_set_bindings(mut ls.extra_hotkeys, kept.view_of(), active, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
+    ehk_set_bindings(mut ls.extra_hotkeys, kept.view_of(), active, ls.labs.cancel_any_mode, ls.cancel_uses_escape, ls.lock_immune_to_escape)
     ls.hk_wake.valid = false
     ls.hk_swallow.valid = false
     save_setting_quiet(mut db, "extra_dictation_hotkeys", format_extra_hotkeys_setting(kept.view_of()))

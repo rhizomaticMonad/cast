@@ -12,7 +12,7 @@
 #define HK_WND_CLASS        L"BloodHexHotkeyHostWnd"
 
 enum {
-    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 15u,
+    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 16u,
     HK_KEY_SPACE = 49, HK_KEY_ESCAPE = 53,
     HK_VK_MASK = 0xE8u, // Unassigned VK (never 0x44, which is 'D' on Win32).
     HK_PTR_DRAG_DIST_SQ = 64, HK_TIMER_WATCHDOG = 1u, HK_TIMER_REARM_DELAY = 2u,
@@ -459,9 +459,12 @@ static void hk_watchdog_tick(HexHotkey *h) {
     h->wd_backoff_ms = h->wd_backoff_ms * 2u > HK_BACKOFF_MAX_MS ? HK_BACKOFF_MAX_MS : h->wd_backoff_ms * 2u;
 }
 
+static _Atomic uint64_t g_win_cast_power_mask = 0u;
 static LRESULT CALLBACK hk_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     HexHotkey *h = t_hk;
     if (h && msg == WM_WTSSESSION_CHANGE) {
+        if (wp == WTS_SESSION_LOCK) atomic_fetch_or(&g_win_cast_power_mask, 8uLL);
+        else if (wp == WTS_SESSION_UNLOCK) atomic_fetch_and(&g_win_cast_power_mask, ~8uLL);
         if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_UNLOCK || wp == WTS_CONSOLE_CONNECT || wp == WTS_REMOTE_CONNECT) {
             hk_reset_and_resync(h);
             if (wp != WTS_SESSION_LOCK) hk_rearm_if_safe(h, GetForegroundWindow());
@@ -469,7 +472,9 @@ static LRESULT CALLBACK hk_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (h && msg == WM_POWERBROADCAST) {
-        if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+        if (wp == PBT_APMSUSPEND) atomic_fetch_or(&g_win_cast_power_mask, 64uLL);
+        else if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) {
+            atomic_fetch_and(&g_win_cast_power_mask, ~64uLL);
             hk_reset_and_resync(h); hk_rearm_if_safe(h, GetForegroundWindow());
         }
         return TRUE;
@@ -613,10 +618,10 @@ uint64_t hex_mac_hotkey_set_wake_filter(uint64_t handle, uint64_t wake_all, uint
 }
 
 uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
-    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14) {
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14, uint64_t c15) {
     HexHotkey *h = hk_lock_find(handle);
     if (!h) return 0u;
-    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14 };
+    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15 };
     for (size_t i = 0; i < HK_SWALLOW_MAX; i++) AS(&h->swallow_chords[i], vals[i]);
     ReleaseSRWLockShared(&g_hk_tbl_lock);
     return 1u;
@@ -671,4 +676,12 @@ uint64_t hex_mac_hotkey_secure_input_active(void) {
     if (!desk) return 1u;
     CloseDesktop(desk);
     return 0u;
+}
+
+uint64_t hex_mac_win_cast_power_state(uint64_t *out_idle_ms, uint64_t out_cap) {
+    if (out_idle_ms && out_cap > 0u) {
+        LASTINPUTINFO lii = { .cbSize = sizeof(lii) };
+        out_idle_ms[0] = GetLastInputInfo(&lii) ? (uint64_t)(uint32_t)(GetTickCount() - lii.dwTime) : 0u;
+    }
+    return atomic_load(&g_win_cast_power_mask);
 }

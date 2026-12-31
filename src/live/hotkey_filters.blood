@@ -15,9 +15,9 @@ priv struct HotkeyWakeFilter {
     bare_mod_spec: u64 = 0
 }
 
-/// Exact key-chord table mirrored into the host tap (15 slots): `c0..c6` hold secondary shortcuts,
+/// Exact key-chord table mirrored into the host tap (16 slots): `c0..c6` hold secondary shortcuts,
 /// `c7` holds the primary dictation key chord, `c8..c11` hold extra dictation shortcuts,
-/// and `c12..c14` hold capture toolbar, history, and repeat-area shortcuts.
+/// `c12..c14` hold capture toolbar, history, and repeat-area shortcuts, and `c15` holds Cast.
 @derive(Eq)
 priv struct HotkeySwallowChords {
     valid: bool = false
@@ -36,6 +36,7 @@ priv struct HotkeySwallowChords {
     c12: u64 = 0
     c13: u64 = 0
     c14: u64 = 0
+    c15: u64 = 0
 }
 
 priv fn hk_binding_has_mod(b: HotkeyBinding) -> bool {
@@ -92,7 +93,18 @@ priv fn compute_hotkey_wake_filter(
     paste_held: bool,
     cap_cfg: CaptureSettings,
 ) -> HotkeyWakeFilter {
-    let wake_all = active || ls.recorder.active || auto_submit_pending || paste_held
+    compute_hotkey_wake_filter_for(ls, active, auto_submit_pending, paste_held, cap_cfg, false)
+}
+
+priv fn compute_hotkey_wake_filter_for(
+    ls: LiveSettings,
+    active: bool,
+    auto_submit_pending: bool,
+    paste_held: bool,
+    cap_cfg: CaptureSettings,
+    cast_active: bool,
+) -> HotkeyWakeFilter {
+    let wake_all = active || cast_active || ls.recorder.active || auto_submit_pending || paste_held
         || (ls.pending_click is .Some)
         || (ls.pause.state is .Resuming)
         || ls.matcher.chord_held || ls.matcher.toggled_on
@@ -103,8 +115,20 @@ priv fn compute_hotkey_wake_filter(
     if ls.binding.key_code is .Some { hk_add_key_binding(mut f, .Some(ls.binding)) }
     else { f.bare_mod_spec = hk_encode_bare_mod_spec(ls.binding) }
     if ls.cast_enabled {
-        if ls.cast_binding.key_code is .Some { hk_add_key_binding(mut f, .Some(ls.cast_binding)) }
-        else { f.bare_mod_spec = f.bare_mod_spec | hk_encode_bare_mod_spec(ls.cast_binding) }
+        if ls.cast_binding.key_code is .Some {
+            hk_add_key_binding(mut f, .Some(ls.cast_binding))
+        } else {
+            let cspec = hk_encode_bare_mod_spec(ls.cast_binding)
+            if cspec != 0 {
+                if f.bare_mod_spec == 0 {
+                    f.bare_mod_spec = cspec
+                } else if std.os.windows() {
+                    f.wake_all = true
+                } else {
+                    f.bare_mod_spec = (f.bare_mod_spec | cspec) & 0x1FFu64
+                }
+            }
+        }
     }
     hk_apply_extra_wake_filter(mut f, ls)
     hk_add_key_binding(mut f, ls.paste_last_binding)
@@ -154,7 +178,8 @@ priv fn compute_hotkey_swallow_chords_for(
     let c0 = hk_encode_swallow_chord(ls.paste_last_binding)
     let c7 = if share_dictation { 0u64 } else { hk_encode_swallow_chord(.Some(ls.binding)) }
     let (c8, c9, c10, c11) = if share_dictation { (0u64, 0u64, 0u64, 0u64) } else { hk_encode_extra_swallow_chords(ls.extra_hotkeys, ls.binding) }
-    if !cap_cfg.enabled { return HotkeySwallowChords { valid: true, c0, c7, c8, c9, c10, c11 } }
+    let c15 = hk_encode_swallow_chord(if ls.cast_enabled { .Some(ls.cast_binding) } else { .None })
+    if !cap_cfg.enabled { return HotkeySwallowChords { valid: true, c0, c7, c8, c9, c10, c11, c15 } }
     // Still-capture, toolbar, and history shortcuts never touch the mic, so keep them armed across
     // ReleaseTail, Finalizing, and hands-free dictation.
     let c1 = hk_encode_swallow_chord(cap_cfg.area_hotkey)
@@ -165,12 +190,12 @@ priv fn compute_hotkey_swallow_chords_for(
     let c13 = hk_encode_swallow_chord(cap_cfg.history_hotkey)
     let c14 = hk_encode_swallow_chord(cap_cfg.repeat_area_hotkey)
     if !hk_can_preempt_for_secondary(take, hk_active_matcher(ls)) {
-        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7, c8, c9, c10, c11, c12, c13, c14 }
+        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7, c8, c9, c10, c11, c12, c13, c14, c15 }
     }
     HotkeySwallowChords {
         valid: true, c0, c1, c2, c3, c4,
         c5: hk_encode_swallow_chord(cap_cfg.record_hotkey),
         c6: hk_encode_swallow_chord(cap_cfg.annotate_hotkey),
-        c7, c8, c9, c10, c11, c12, c13, c14,
+        c7, c8, c9, c10, c11, c12, c13, c14, c15,
     }
 }

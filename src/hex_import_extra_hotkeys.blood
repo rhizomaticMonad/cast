@@ -163,6 +163,7 @@ priv fn himp_sync_live_extra_hotkeys(mut app: LiveRuntime, applied: HexImportApp
         active,
         app.settings.labs.cancel_any_mode,
         app.settings.cancel_uses_escape,
+        app.settings.lock_immune_to_escape,
     )
     app.settings.hk_wake.valid = false
     app.settings.hk_swallow.valid = false

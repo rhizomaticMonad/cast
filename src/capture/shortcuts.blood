@@ -280,24 +280,37 @@ priv fn sym_hotkeys_conflict_outside_targets(
     cancel: Option<HotkeyBinding>,
     cap_cfg: CaptureSettings,
 ) -> Option<str> {
+    sym_hotkeys_conflict_outside_targets_with_cast(cand, primary, extras, paste_last, cancel, cap_cfg, .None)
+}
+
+priv fn sym_hotkeys_conflict_outside_targets_with_cast(
+    cand: HotkeyBinding,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>,
+    cap_cfg: CaptureSettings,
+    cast_binding: Option<HotkeyBinding>,
+) -> Option<str> {
     let stripped = cap_cfg.clone()
     stripped.toolbar_hotkey = .None
     stripped.area_hotkey = .None
     stripped.screen_hotkey = .None
-    extra_hotkey_conflict_in(cand, primary, extras, .None, paste_last, cancel, stripped)
+    extra_hotkey_conflict_all(cand, primary, extras, .None, paste_last, cancel, stripped, cast_binding)
 }
 
 /// Returns the first conflicting shortcut label when assigning `⇧⌘3/4/5` to screen/area/toolbar.
 priv fn sym_hotkeys_preflight_conflict(ls: LiveSettings, cap_cfg: CaptureSettings) -> Option<str> {
     let extras = ls.extra_hotkeys.bindings()
+    let cb: Option<HotkeyBinding> = if ls.cast_enabled { .Some(ls.cast_binding) } else { .None }
     let targets: [HotkeyBinding; 3] = [
         cap_macos_toolbar_hotkey(),
         cap_macos_area_hotkey(),
         cap_macos_screen_hotkey(),
     ]
     for i in 0..3u64 {
-        if sym_hotkeys_conflict_outside_targets(
-            targets[i], ls.binding, extras.view_of(), ls.paste_last_binding, ls.cancel_binding, cap_cfg,
+        if sym_hotkeys_conflict_outside_targets_with_cast(
+            targets[i], ls.binding, extras.view_of(), ls.paste_last_binding, ls.cancel_binding, cap_cfg, cb,
         ) is .Some(who) {
             return .Some(who)
         }
@@ -380,9 +393,10 @@ priv fn sym_hotkeys_apply_restore(mut app: LiveRuntime, mut db: bsqlite.Database
         let cands: [Option<HotkeyBinding>; 3] = [next.toolbar_hotkey, next.area_hotkey, next.screen_hotkey]
         for i in 0..3u64 {
             if cands[i] is .Some(cb) {
-                if sym_hotkeys_conflict_outside_targets(
+                let cast_b: Option<HotkeyBinding> = if app.settings.cast_enabled { .Some(app.settings.cast_binding) } else { .None }
+                if sym_hotkeys_conflict_outside_targets_with_cast(
                     cb, app.settings.binding, extras.view_of(),
-                    app.settings.paste_last_binding, app.settings.cancel_binding, next,
+                    app.settings.paste_last_binding, app.settings.cancel_binding, next, cast_b,
                 ) is .Some(who) {
                     app.history.status_note = "Restored shortcut conflicts with ${who}."
                     return false

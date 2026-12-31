@@ -65,7 +65,7 @@ priv struct LiveSettings {
     paste_last_binding: Option<HotkeyBinding> = .Some(HotkeyBinding.paste_last_default())
     cancel_binding: Option<HotkeyBinding> = .None
     cancel_uses_escape: bool = true
-    lock_immune_to_escape: bool = true
+    lock_immune_to_escape: bool = false
     cast_enabled: bool = false
     cast_binding: HotkeyBinding = HotkeyBinding { opt: .Left, mode: .Hold }
     cast_matcher: HotkeyMatcher = HotkeyMatcher.new(HotkeyBinding { opt: .Left, mode: .Hold })
@@ -340,7 +340,7 @@ priv fn load_live_startup_settings(
         paste_last_binding: match load_text_setting(mut db, "paste_last_hotkey") { .Some(v) => parse_paste_last_setting(v), .None => .Some(HotkeyBinding.paste_last_default()) },
         cancel_binding,
         cancel_uses_escape,
-        lock_immune_to_escape: load_bool_setting(mut db, "cast_lock_immune_to_escape", true),
+        lock_immune_to_escape: load_bool_setting(mut db, "lock_immune_to_escape", false),
         sfx_volume: 0.65f32,
         sounds_dir: sfx_resolve_sounds_dir(resources),
         media_policy: match load_text_setting(mut db, "while_dictating_media") {

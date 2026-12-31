@@ -175,6 +175,7 @@ priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
     if st.shortcuts.open { return true }
     match slot {
         ShortcutSlot.Primary | ShortcutSlot.Extra { .. } | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
+        ShortcutSlot.Cast => st.tab is .Cast
         _ => st.tab is .Captures && st.captures.settings_open
     }
 }
@@ -182,6 +183,7 @@ priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
 priv fn cancel_hotkey_recording(mut app: LiveRuntime) {
     app.settings.recorder.cancel()
     app.settings.recording_slot = .Primary
+    app.history.cast_ui.recording_hotkey = false
     app.history.status_note = ""
     sync_captures_panel_mem(mut app)
     app.history.dirty = true
@@ -203,6 +205,7 @@ priv fn upa_begin_slot_record(mut app: LiveRuntime, slot: ShortcutSlot) {
             .Some(b) => b.mode
             .None => HotkeyMode.HoldOrDoubleTap
         }
+        ShortcutSlot.Cast => HotkeyMode.Hold
         _ => HotkeyMode.Tap
     }
     app.settings.recording_slot = slot
@@ -220,6 +223,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
     let enc = format_paste_last_setting(b)
     let saved = match slot {
         ShortcutSlot.Primary | ShortcutSlot.Extra { .. } => true
+        ShortcutSlot.Cast => match b { .Some(cb) => cast_apply_recorded_hotkey(mut app, cb, mut db), .None => false }
         ShortcutSlot.PasteLast => {
             app.settings.paste_last_binding = b
             upa_save_text_ok(mut db, "paste_last_hotkey", enc)
@@ -359,6 +363,10 @@ priv fn upa_set_extra_hotkey_mode(mut app: LiveRuntime, index: u8, mode: HotkeyM
 /// Applies a recorded shortcut to a secondary (Extra / Paste Last / Cancel / Capture) slot.
 priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
     let slot = app.settings.recording_slot
+    if slot is ShortcutSlot.Cast {
+        cast_handle_recorder_result(mut app, r, mut db)
+        return
+    }
     if slot is ShortcutSlot.Extra { index } {
         match r {
             RecorderResult.None => ()
