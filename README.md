@@ -6,6 +6,8 @@ Hold **Option** to dictate, watch the words appear, then release to paste into t
 
 > This is the `blood` branch (Hex 4 beta). Looking for Hex 3 (Rust)? See the [`dev` branch](https://github.com/anomalyco/hex/tree/dev).
 
+> **Cast fork:** `rhizomaticMonad/cast` tracks `anomalyco/hex` (`blood`) and adds Cast, a mid-word voice app/window switcher and focus duration tracker sharing Hex's 80 ms streaming ASR, HUD, and SQLite database. See [docs/CAST.md](docs/CAST.md).
+
 ## Download the beta
 
 Grab the latest beta builds and release notes at [anoma.ly/hex/blood](https://anoma.ly/hex/blood/) (macOS Apple silicon 15+, Windows x64, and Linux x64/arm64).

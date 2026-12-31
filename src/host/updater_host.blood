@@ -43,6 +43,10 @@ priv fn updater_read_apply_cmd() -> bool needs { std.sys.Stdio } {
 priv fn cmd_updater_internal(is_stage: bool, args: [str]) -> u8
     needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process, std.sys.Stdio, release.Darwin }
 {
+    if CAST_FORK_DISABLE_UPSTREAM_UPDATER {
+        write_upd_line("ERROR\tUpstream auto-updater disabled on Cast fork")
+        return 1u8
+    }
     let need = if is_stage { 5u64 } else { 3u64 }
     if args.len() != need {
         write_upd_line("ERROR\tInvalid updater arguments")
@@ -236,6 +240,10 @@ priv fn host_updater_apply_win(stage_dir: str, install_dir: str) -> (u8, str) ne
 priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
     needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, hex_host.PasteHost }
 {
+    if CAST_FORK_DISABLE_UPSTREAM_UPDATER {
+        write_upd_line("ERROR\tUpstream auto-updater disabled on Cast fork")
+        return 1u8
+    }
     let is_win = std.os.windows()
     let need = if is_stage { 5u64 } else { 3u64 }
     if args.len() != need {
