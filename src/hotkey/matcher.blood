@@ -63,8 +63,10 @@ pub struct HotkeyMatcher {
     priv press_ns: u64 = 0
     priv last_tap_ns: u64 = 0
     priv locked_hands_free: bool = false
+    priv unlock_tap_armed: bool = false
     priv cancel_any_mode: bool = false
     priv escape_cancels: bool = true
+    priv lock_immune_to_escape: bool = false
 }
 
 @budget(max_heap_allocs: 0)
@@ -107,12 +109,14 @@ priv fn in_chord_cancel_window(hm: HotkeyMatcher, t_ns: u64) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn HotkeyMatcher.lock_hands_free(mut hm: HotkeyMatcher) {
     hm.locked_hands_free = true
+    hm.unlock_tap_armed = false
     hm.last_tap_ns = 0
     hm.dirtied_by_other_key = false
 }
 @budget(max_heap_allocs: 0)
 pub fn HotkeyMatcher.clear_lock(mut hm: HotkeyMatcher) {
     hm.locked_hands_free = false
+    hm.unlock_tap_armed = false
     hm.toggled_on = false
     hm.last_tap_ns = 0
     hm.press_ns = 0
@@ -120,6 +124,7 @@ pub fn HotkeyMatcher.clear_lock(mut hm: HotkeyMatcher) {
 @budget(max_heap_allocs: 0)
 pub fn HotkeyMatcher.cancel_active(mut hm: HotkeyMatcher, mask: u32) {
     hm.locked_hands_free = false
+    hm.unlock_tap_armed = false
     hm.toggled_on = false
     hm.last_tap_ns = 0
     hm.press_ns = 0
@@ -139,12 +144,15 @@ priv fn cancel_chord_if_hold(mut hm: HotkeyMatcher, active_session: bool) -> Hot
 @budget(max_heap_allocs: 0)
 pub fn HotkeyMatcher.step(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
     if ev is RawKeyEvent.KeyDown { code, mask, is_repeat, t_ns } && code == KEY_ESCAPE && active_session {
-        let act = escape_match_action(hm, EscapeKey { mask, is_repeat, active_session, now_ns: t_ns, cancel_any_mode: hm.cancel_any_mode, escape_cancels: hm.escape_cancels })
+        let act = escape_match_action(hm, EscapeKey { mask, is_repeat, active_session, now_ns: t_ns, cancel_any_mode: hm.cancel_any_mode, escape_cancels: hm.escape_cancels, lock_immune_to_escape: hm.lock_immune_to_escape })
         if act is .Cancel {
             hm.toggled_on = false
             hm.locked_hands_free = false
+            hm.unlock_tap_armed = false
             hm.last_tap_ns = 0
             hm.press_ns = 0
+            hm.dirtied_by_other_key = true
+        } else if hm.unlock_tap_armed && hm.chord_held {
             hm.dirtied_by_other_key = true
         } else if !hm.escape_cancels && hm.chord_held && binding_is_bare_modifier(hm.binding)
             && (hm.binding.mode is .Tap || hm.binding.mode is .DoubleTap)
@@ -164,6 +172,10 @@ priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_sessio
     match ev {
         RawKeyEvent.KeyDown { code, .. } => {
             if code == CHORD_BREAKER_KEY_CODE || (code == KEY_GLOBE && hm.binding.fn_key) || !hm.chord_held { return .None }
+            if hm.unlock_tap_armed {
+                hm.dirtied_by_other_key = true
+                return .None
+            }
             cancel_chord_if_hold(mut hm, active_session)
         }
         RawKeyEvent.KeyUp | RawKeyEvent.PointerDown => .None
@@ -179,7 +191,14 @@ priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_sessio
             let matched = binding_mods_match(hm.binding, mask)
             let is_hold_like = hm.binding.mode is .Hold || hm.binding.mode is .HoldOrDoubleTap
             if matched && !hm.chord_held && active_session {
-                if is_hold_like || hm.locked_hands_free {
+                if hm.locked_hands_free {
+                    hm.chord_held = true
+                    hm.dirtied_by_other_key = false
+                    hm.press_ns = t_ns
+                    hm.unlock_tap_armed = true
+                    return .None
+                }
+                if is_hold_like {
                     hm.chord_held = true
                     hm.dirtied_by_other_key = true
                     hm.locked_hands_free = false
@@ -204,6 +223,10 @@ priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_sessio
                     HotkeyMode.Tap | HotkeyMode.DoubleTap => .None
                 }
             } else if !matched && hm.chord_held {
+                if hm.unlock_tap_armed && req_mods_still_down(hm.binding, mask) {
+                    hm.dirtied_by_other_key = true
+                    return .None
+                }
                 // Extra modifier added while required chord stays held (e.g. ⌘⇧ + ⌥) cancels like any other chorded key.
                 if !hm.dirtied_by_other_key && req_mods_still_down(hm.binding, mask) && in_chord_cancel_window(hm, t_ns) {
                     hm.locked_hands_free = false
@@ -218,6 +241,13 @@ priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_sessio
                 hm.chord_held = false
                 hm.dirtied_by_other_key = false
                 hm.press_ns = 0
+                if hm.unlock_tap_armed {
+                    hm.unlock_tap_armed = false
+                    if dirty { return .None }
+                    hm.locked_hands_free = false
+                    hm.last_tap_ns = 0
+                    return .Stop { swallow: false }
+                }
                 match hm.binding.mode {
                     HotkeyMode.Hold => if dirty || hm.locked_hands_free { .None } else { .Stop { swallow: false } }
                     HotkeyMode.HoldOrDoubleTap => {

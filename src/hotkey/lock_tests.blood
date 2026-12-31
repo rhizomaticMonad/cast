@@ -1,0 +1,51 @@
+/// Tests for locked hands-free immunity against stray trigger-modifier chords and optional Escape.
+namespace hex
+
+test "locked hands-free survives Option+Left, Option+Shift, and Option+Esc; clean release stops" {
+    let b = HotkeyBinding { opt: .Right, mode: .HoldOrDoubleTap }
+    let hm = HotkeyMatcher.new(b)
+    hm.lock_immune_to_escape = true
+
+    // Double-tap Right Option to lock hands-free.
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100_000_000 }, false) is HotkeyAction.Start
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 160_000_000 }, true) is HotkeyAction.Cancel
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 280_000_000 }, false) is HotkeyAction.Start
+    assert hm.locked_hands_free
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 340_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+
+    // Option+Left while locked must not stop on down or up.
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 2_000_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.KeyDown { code: 123, mask: MOD_R_OPT, is_repeat: false, t_ns: 2_040_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.KeyUp { code: 123, mask: MOD_R_OPT, t_ns: 2_080_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_120_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+
+    // Option+Shift while locked must not cancel or drop the lock.
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 3_000_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: 3_050_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 3_100_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_140_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+
+    // Bare Escape and Option+Esc both pass through while lock_immune_to_escape is true.
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 4_000_000_000, lock_immune_to_escape: true })
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 4_000_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 4_200_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 4_240_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 4_280_000_000 }, true) is HotkeyAction.None
+    assert hm.locked_hands_free
+
+    // Clean standalone tap-and-release unlocks and stops recording.
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 5_000_000_000 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 5_080_000_000 }, true) is HotkeyAction.Stop { swallow: false }
+    assert !hm.locked_hands_free
+}
+
+test "escape immunity defaults false on raw HotkeyMatcher so upstream Escape cancel works" {
+    let hm = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .DoubleTap }, true)
+    assert escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 100_000_000 })
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 100_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
+    assert !hm.locked_hands_free
+}

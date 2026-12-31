@@ -203,11 +203,12 @@ pub fn ExtraHotkeyBank.owner_extra_index(bank: ExtraHotkeyBank) -> Option<u64> {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn ehk_sync_flags(mut bank: ExtraHotkeyBank, cancel_any_mode: bool, escape_cancels: bool) {
+priv fn ehk_sync_flags(mut bank: ExtraHotkeyBank, cancel_any_mode: bool, escape_cancels: bool, lock_immune_to_escape: bool) {
     for i in 0..bank.matchers.len() {
         let m = bank.matchers[i]
         m.cancel_any_mode = cancel_any_mode
         m.escape_cancels = escape_cancels
+        m.lock_immune_to_escape = lock_immune_to_escape
         bank.matchers[i] = m
     }
 }

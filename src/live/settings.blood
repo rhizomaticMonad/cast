@@ -9,7 +9,8 @@ priv const MAX_TYPING_WPM: u64 = 10_000
 priv fn sync_matcher_flags(mut ls: LiveSettings) {
     ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
     ls.matcher.escape_cancels = ls.cancel_uses_escape
-    ehk_sync_flags(mut ls.extra_hotkeys, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
+    ls.matcher.lock_immune_to_escape = ls.lock_immune_to_escape
+    ehk_sync_flags(mut ls.extra_hotkeys, ls.labs.cancel_any_mode, ls.cancel_uses_escape, ls.lock_immune_to_escape)
 }
 
 /// Mutable live settings the companion window edits (persisted in SQLite).
@@ -64,6 +65,7 @@ priv struct LiveSettings {
     paste_last_binding: Option<HotkeyBinding> = .Some(HotkeyBinding.paste_last_default())
     cancel_binding: Option<HotkeyBinding> = .None
     cancel_uses_escape: bool = true
+    lock_immune_to_escape: bool = true
     sfx: SfxSet = SfxSet { preset: SfxPreset.Off }
     sfx_volume: f32 = 0.65f32
     sounds_dir: str = ""
@@ -335,6 +337,7 @@ priv fn load_live_startup_settings(
         paste_last_binding: match load_text_setting(mut db, "paste_last_hotkey") { .Some(v) => parse_paste_last_setting(v), .None => .Some(HotkeyBinding.paste_last_default()) },
         cancel_binding,
         cancel_uses_escape,
+        lock_immune_to_escape: load_bool_setting(mut db, "cast_lock_immune_to_escape", true),
         sfx_volume: 0.65f32,
         sounds_dir: sfx_resolve_sounds_dir(resources),
         media_policy: match load_text_setting(mut db, "while_dictating_media") {

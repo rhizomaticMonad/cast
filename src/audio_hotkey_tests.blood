@@ -46,9 +46,9 @@ test "hotkey HoldOrDoubleTap: hold stops on release, double-tap locks hands-free
     let b4 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(1330) }, true)
     assert b4 is HotkeyAction.None && hm.locked_hands_free
     let b5 = hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(4000) }, true)
-    assert b5 is HotkeyAction.Stop && !hm.locked_hands_free
-    let b6 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(4080) }, false)
-    assert b6 is HotkeyAction.None
+    assert b5 is HotkeyAction.None && hm.locked_hands_free
+    let b6 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(4080) }, true)
+    assert b6 is HotkeyAction.Stop && !hm.locked_hands_free
 
     assert HotkeyBinding.from_preset("right-option-auto") == .Some(b)
     assert b.slug() == "right-option-auto"

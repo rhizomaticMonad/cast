@@ -484,7 +484,8 @@ test "primary hotkey conflicting with an extra never blocks stop and prunes on r
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, false, false).0 is .Start
     assert ls_opt.matcher.locked_hands_free && ls_opt.extra_hotkeys.owner == HK_OWNER_PRIMARY
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 270 * ms }, true, true).0 is .None
-    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true, true).0 is .Stop
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 660 * ms }, true, true).0 is .Stop
     assert ls_opt.extra_hotkeys.owner == HK_OWNER_NONE
 
     // 3. set_binding and ctl set hotkey prune conflicting extras, persist, invalidate filters, and dirty UI.
