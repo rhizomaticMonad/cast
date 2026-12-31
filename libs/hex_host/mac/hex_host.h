@@ -256,6 +256,8 @@ uint64_t hex_mac_meeting_capsule_close(void);
 uint64_t hex_mac_screen_cap_auth(void);
 uint64_t hex_mac_screen_cap_request_auth(void);
 uint64_t hex_mac_screen_list_windows(uint8_t *out, uint64_t out_cap);
+uint64_t hex_mac_cast_raise_window(int64_t pid, uint64_t wid, const uint8_t *bundle, uint64_t bundle_len);
+uint64_t hex_mac_cast_power_state(uint64_t *out_idle_ms, uint64_t out_cap);
 uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t format_jpeg, uint64_t jpeg_quality, uint64_t scale_1x, uint64_t copy_clip, const uint8_t *out_path, uint64_t out_len);
 uint64_t hex_mac_screen_capture_set_style(uint64_t hide_desktop_icons, uint64_t window_wallpaper, uint64_t window_padding, uint64_t window_shadow);
 uint64_t hex_mac_screen_ocr_area(uint64_t display_or_wid, double x, double y, double w, double h, uint8_t *out, uint64_t out_cap, uint64_t *status_out, uint64_t status_cap);

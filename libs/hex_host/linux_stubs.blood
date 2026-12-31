@@ -10,6 +10,20 @@ namespace hex_host
 @export("hex_mac_screen_list_windows")
 pub fn linux_screen_list_windows(mut _out: [u8]) -> u64 { 0 }
 
+@target(os: "linux")
+@export("hex_mac_cast_raise_window")
+pub fn linux_cast_raise_window(_pid: i64, _wid: u64, bundle: [u8]) -> u64 {
+    if bundle.is_empty() { return 0 }
+    linux_activate_bundle(bundle)
+}
+
+@target(os: "linux")
+@export("hex_mac_cast_power_state")
+pub fn linux_cast_power_state(mut out_idle_ms: [u64]) -> u64 {
+    if !out_idle_ms.is_empty() { out_idle_ms[0] = 0u64 }
+    0
+}
+
 // ---- Async Vision OCR & prewarm (macOS-only; Linux uses synchronous tesseract in linux_ui.blood) ----
 
 @target(os: "linux")

@@ -178,6 +178,8 @@ pub extern service PasteHost {
     fn screen_ocr_cancel(job_id: u64) -> u64 = "hex_mac_screen_ocr_cancel"
     fn screen_ocr_prewarm() -> u64 = "hex_mac_screen_ocr_prewarm"
     fn screen_ocr_is_cold() -> u64 = "hex_mac_screen_ocr_is_cold"
+    fn cast_raise_window(pid: i64, wid: u64, bundle: [u8]) -> u64 = "hex_mac_cast_raise_window"
+    fn cast_power_state(mut out_idle_ms: [u64]) -> u64 = "hex_mac_cast_power_state"
 }
 
 pub extern service StatusHost {

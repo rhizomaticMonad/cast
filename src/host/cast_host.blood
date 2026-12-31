@@ -1,0 +1,13 @@
+/// Thin Blood wrappers over Cast's window-raise and power/idle host shims.
+/// Only files under `src/host/` may touch `hex_host.*`.
+namespace hex
+
+priv fn host_cast_raise_window(pid: i64, wid: u64, bundle: str) -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.cast_raise_window(pid, wid, std.bytes.of_str(bundle).view_of()) != 0u64
+}
+
+priv fn host_cast_power_state() -> (u64, u64) needs { hex_host.PasteHost } {
+    let buf: [u64; 1] = [0u64]
+    let mask = hex_host.PasteHost.cast_power_state(mut buf)
+    (mask, buf[0])
+}

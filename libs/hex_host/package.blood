@@ -181,7 +181,8 @@ Package {
                 "mac/cam_pip_mac.m",
                 "mac/file_drop_mac.m",
                 "mac/download_mac.m",
-                "mac/jsc_mac.m"
+                "mac/jsc_mac.m",
+                "mac/cast_mac.m"
             ]
             include_dirs: ["mac", "vendor/transcribe/include"]
             c_flags: ["-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
