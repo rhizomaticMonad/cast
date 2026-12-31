@@ -12,11 +12,12 @@ pub enum WindowTab {
     Captures
     Modes
     Labs
+    Cast
 }
 
-priv const WINDOW_TAB_COUNT: u64 = 8
+priv const WINDOW_TAB_COUNT: u64 = 9
 
-/// Sidebar order (General, Appearance, Vocabulary, History, Meetings, Captures, Modes, Labs).
+/// Sidebar order (General, Appearance, Vocabulary, History, Meetings, Captures, Modes, Labs, Cast).
 @budget(max_heap_allocs: 0)
 priv fn window_tab_at(i: u64) -> WindowTab {
     match i {
@@ -27,7 +28,8 @@ priv fn window_tab_at(i: u64) -> WindowTab {
         4 => WindowTab.Meetings
         5 => WindowTab.Captures
         6 => WindowTab.Modes
-        _ => WindowTab.Labs
+        7 => WindowTab.Labs
+        _ => WindowTab.Cast
     }
 }
 
@@ -41,6 +43,7 @@ pub fn WindowTab.title(t: WindowTab) -> str {
         WindowTab.Captures => "Captures"
         WindowTab.Modes => "Modes"
         WindowTab.Labs => "Labs"
+        WindowTab.Cast => "Cast"
     }
 }
 
@@ -54,6 +57,7 @@ pub fn WindowTab.symbol(t: WindowTab) -> str {
         WindowTab.Captures => "camera.viewfinder"
         WindowTab.Modes => "slider.horizontal.3"
         WindowTab.Labs => "flask"
+        WindowTab.Cast => "bolt"
     }
 }
 
@@ -370,6 +374,7 @@ priv fn build_companion_frame(
         }
         WindowTab.Modes => draw_modes_pane(mut fb, mut tb, st.width, st.height, st.page_scroll, st.window_active, st.blink, st.pointer, st.status_note, st.modes, full, pal)
         WindowTab.Labs => draw_labs_pane(mut fb, mut tb, st, snap, full, pal)
+        WindowTab.Cast => draw_cast_pane(mut fb, mut tb, st, full, pal)
     }
     // Crisp 0.5 pt border around the inset content sheet so scrolled cards stay cleanly framed.
     fb.quads.push(ui.engine.quad(page, full, ui.engine.QUAD_RECT, 0u32, DS_R_BODY, 0.5, ui.Color.clear(), pal.split_divider, 0.0, 0.0, 0.0, 1.0))

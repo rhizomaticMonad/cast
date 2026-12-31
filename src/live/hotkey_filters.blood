@@ -97,10 +97,15 @@ priv fn compute_hotkey_wake_filter(
         || (ls.pause.state is .Resuming)
         || ls.matcher.chord_held || ls.matcher.toggled_on
         || ls.matcher.locked_hands_free || ls.matcher.press_ns != 0 || ls.extra_hotkeys.any_busy()
+        || (ls.cast_enabled && (ls.cast_matcher.chord_held || ls.cast_matcher.toggled_on || ls.cast_matcher.locked_hands_free || ls.cast_matcher.press_ns != 0))
     let f = HotkeyWakeFilter { valid: true, wake_all }
     if wake_all || ls.pause.is_suspended() { return f }
     if ls.binding.key_code is .Some { hk_add_key_binding(mut f, .Some(ls.binding)) }
     else { f.bare_mod_spec = hk_encode_bare_mod_spec(ls.binding) }
+    if ls.cast_enabled {
+        if ls.cast_binding.key_code is .Some { hk_add_key_binding(mut f, .Some(ls.cast_binding)) }
+        else { f.bare_mod_spec = f.bare_mod_spec | hk_encode_bare_mod_spec(ls.cast_binding) }
+    }
     hk_apply_extra_wake_filter(mut f, ls)
     hk_add_key_binding(mut f, ls.paste_last_binding)
     if cap_cfg.enabled {

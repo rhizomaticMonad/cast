@@ -66,6 +66,9 @@ priv struct LiveSettings {
     cancel_binding: Option<HotkeyBinding> = .None
     cancel_uses_escape: bool = true
     lock_immune_to_escape: bool = true
+    cast_enabled: bool = false
+    cast_binding: HotkeyBinding = HotkeyBinding { opt: .Left, mode: .Hold }
+    cast_matcher: HotkeyMatcher = HotkeyMatcher.new(HotkeyBinding { opt: .Left, mode: .Hold })
     sfx: SfxSet = SfxSet { preset: SfxPreset.Off }
     sfx_volume: f32 = 0.65f32
     sounds_dir: str = ""
@@ -474,7 +477,7 @@ priv fn set_live_bool_setting(mut app: LiveRuntime, key: str, enabled: bool, mut
 /// True while any feature actively needs the microphone input stream open.
 @budget(max_heap_allocs: 0)
 priv fn live_mic_active(app: LiveRuntime) -> bool {
-    let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+    let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail || app.cast.active
     let mtg_rec = app.meetings.menu_state is .Recording
     let annot_rec = app.annot.phase is .Recording
     let cap_mic_rec = cap_phase_rec_active(app.capture.phase) && app.capture.rec_hud_mic_on

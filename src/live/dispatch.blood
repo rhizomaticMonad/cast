@@ -151,6 +151,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                 events.push(Event.ErrorOccurred { message: "Model load failed", t_ns: now_ns })
             }
             HostAsrKind.StreamPartial => {
+                if cast_handle_asr_event(mut app, ae, now_ns, mut db) { continue }
                 if ae.job_id != app.machine.gen || !app.machine.stream_started { continue }
                 app.hud.last_asr_ms = (ae.elapsed_us / 1000).to_i64()
                 accept_partial(app, ae, now_ns, mut events)
@@ -208,6 +209,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                     break
                 }
                 HostAsrKind.StreamPartial => {
+                    if cast_handle_asr_event(mut app, de, now_ns, mut db) { continue }
                     accept_partial(app, de, now_ns, mut events)
                 }
                 _ => ()

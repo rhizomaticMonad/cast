@@ -1,0 +1,343 @@
+/// Pure cross-platform `Cast` sidebar tab (`WindowTab.Cast`, `Cmd+9`).
+/// Uses Blood Hex's semantic `Palette` tokens and shared immediate-mode controls exclusively.
+/// Zero raw color literals, zero sparkle glyphs, zero `hex_host` imports.
+namespace hex
+
+priv const CV_ROW_H: f32 = DS_DESC_ROW_H
+priv const CV_KPI_H: f32 = 66.0
+priv const CV_CHART_H: f32 = 96.0
+priv const CV_APP_ROW_H: f32 = 30.0
+priv const CV_TL_ROW_H: f32 = 28.0
+
+priv struct CastLayout {
+    col_x: f32
+    col_w: f32
+    c_cfg: ui.Rect
+    kpi_y: f32
+    kpi_w: f32
+    c_chart: ui.Rect
+    c_apps: ui.Rect
+    c_tl: ui.Rect
+    bottom: f32
+}
+
+priv fn cast_scope_labels() -> Vec<str> { ["Summoned", "All Apps", "Off"] }
+priv fn cast_idle_labels() -> Vec<str> { ["2m", "5m", "10m", "15m", "Off"] }
+priv fn cast_range_labels() -> Vec<str> { ["Today", "7d", "30d", "All"] }
+priv fn cast_sort_labels() -> Vec<str> { ["Focus", "Casts"] }
+priv fn cast_tl_labels() -> Vec<str> { ["All", "Casts", "Focus"] }
+
+priv fn cast_idle_sec_at(idx: u64) -> u32 {
+    if idx == 0u64 { 120u32 }
+    else if idx == 1u64 { 300u32 }
+    else if idx == 2u64 { 600u32 }
+    else if idx == 3u64 { 900u32 }
+    else { 0u32 }
+}
+
+priv fn cast_idle_idx(sec: u32) -> u64 {
+    if sec == 0u32 { 4u64 }
+    else if sec <= 120u32 { 0u64 }
+    else if sec <= 300u32 { 1u64 }
+    else if sec <= 600u32 { 2u64 }
+    else { 3u64 }
+}
+
+priv fn cast_range_at(idx: u64) -> CastRange {
+    if idx == 0u64 { .Today }
+    else if idx == 1u64 { .Days7 }
+    else if idx == 2u64 { .Days30 }
+    else { .All }
+}
+
+priv fn cast_range_idx(r: CastRange) -> u64 {
+    match r { .Today => 0u64, .Days7 => 1u64, .Days30 => 2u64, .All => 3u64 }
+}
+
+priv fn cast_layout(w_pt: f32, scroll_y: f32, cv: CastViewState) -> CastLayout {
+    let col_x = pane_content_x(w_pt)
+    let col_w = pane_content_w(w_pt)
+    let y = DS_HEADER_H + DS_SPACE_5 - scroll_y
+    let c_cfg = ui.Rect.new(col_x, y, col_w, 6.0 * CV_ROW_H)
+    y = c_cfg.y + c_cfg.h + DS_SECTION_GAP + 28.0 // space for range bar
+    let kpi_y = y
+    let kpi_w = (col_w - DS_SPACE_2 * 3.0) * 0.25
+    y = kpi_y + CV_KPI_H + DS_SPACE_3
+    let c_chart = ui.Rect.new(col_x, y, col_w, CV_CHART_H)
+    y = c_chart.y + c_chart.h + DS_SPACE_3
+    let app_n: u64 = if cv.analytics.apps.is_empty() { 1u64 } else if cv.analytics.apps.len() > 8u64 { 8u64 } else { cv.analytics.apps.len() }
+    let c_apps = ui.Rect.new(col_x, y, col_w, 34.0 + app_n.to_f32() * CV_APP_ROW_H)
+    y = c_apps.y + c_apps.h + DS_SPACE_3
+    let tl_n: u64 = if cv.analytics.timeline.is_empty() { 1u64 } else if cv.analytics.timeline.len() > 10u64 { 10u64 } else { cv.analytics.timeline.len() }
+    let c_tl = ui.Rect.new(col_x, y, col_w, 36.0 + tl_n.to_f32() * CV_TL_ROW_H)
+    CastLayout {
+        col_x,
+        col_w,
+        c_cfg,
+        kpi_y,
+        kpi_w,
+        c_chart,
+        c_apps,
+        c_tl,
+        bottom: c_tl.y + c_tl.h + DS_SPACE_5,
+    }
+}
+
+priv fn cast_content_bottom(w_pt: f32, cv: CastViewState) -> f32 {
+    cast_layout(w_pt, 0.0, cv).bottom
+}
+
+priv fn cast_header_btn_rect(w_pt: f32) -> ui.Rect {
+    pane_header_accessory_rect(w_pt, 84.0, 26.0)
+}
+
+priv fn cast_pane_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<CastUiAction> {
+    let cv = st.cast_ui
+    let hr = cast_header_btn_rect(st.width)
+    if rect_contains(slop(hr, 2.0), x, y) && cv.cfg.focus_scope != CAST_SCOPE_OFF {
+        return .Some(.TogglePause)
+    }
+    let clip = page_clip(st.width, st.height)
+    if !rect_contains(clip, x, y) { return .None }
+    let lay = cast_layout(st.width, st.page_scroll, cv)
+
+    // Settings card (rows 0..5)
+    if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 0u64, CV_ROW_H), x, y) { return .Some(.ToggleEnabled) }
+    let r1 = group_row_rect(lay.c_cfg, 1u64, CV_ROW_H)
+    let hk_lbl = cast_hotkey_label(cv.cfg.binding)
+    let hk_btn = ui.Rect.new(r1.x + r1.w - DS_ROW_PX - 110.0, r1.y + (r1.h - 26.0) * 0.5, 110.0, 26.0)
+    if rect_contains(slop(hk_btn, 2.0), x, y) { return .Some(.CycleHotkey) }
+    let r2 = group_row_rect(lay.c_cfg, 2u64, CV_ROW_H)
+    let sc_lbls = cast_scope_labels()
+    if segment_at(row_segmented_rect(r2, sc_lbls), sc_lbls, x, y) is .Some(si) {
+        return .Some(.SetScope { scope: si.to_i32() })
+    }
+    let r3 = group_row_rect(lay.c_cfg, 3u64, CV_ROW_H)
+    let id_lbls = cast_idle_labels()
+    if segment_at(row_segmented_rect(r3, id_lbls), id_lbls, x, y) is .Some(ii) {
+        return .Some(.SetIdleSec { sec: cast_idle_sec_at(ii) })
+    }
+    if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 4u64, CV_ROW_H), x, y) { return .Some(.ToggleMenuTimer) }
+    if lv_row_hit_toggle(group_row_rect(lay.c_cfg, 5u64, CV_ROW_H), x, y) { return .Some(.ToggleLockEscape) }
+
+    // Range bar above KPIs
+    let rng_lbls = cast_range_labels()
+    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, 176.0, 24.0)
+    if segment_at(rng_seg, rng_lbls, x, y) is .Some(ri) {
+        return .Some(.SetRange { range: cast_range_at(ri) })
+    }
+
+    // Apps sort toggle
+    let srt_lbls = cast_sort_labels()
+    let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 124.0, lay.c_apps.y + 6.0, 124.0, 22.0)
+    if segment_at(srt_seg, srt_lbls, x, y) is .Some(si) {
+        return .Some(.SetSortByCasts { by_casts: si == 1u64 })
+    }
+
+    // Timeline filter + Clear confirmation
+    let tl_lbls = cast_tl_labels()
+    let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, 168.0, 22.0)
+    if segment_at(tl_seg, tl_lbls, x, y) is .Some(ti) {
+        return .Some(.SetTimelineFilter { filter: ti.to_u8() })
+    }
+    if cv.clear_confirm {
+        let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 68.0, lay.c_tl.y + 7.0, 68.0, 22.0)
+        let clr_no = ui.Rect.new(clr_ok.x - 66.0, lay.c_tl.y + 7.0, 60.0, 22.0)
+        if rect_contains(slop(clr_ok, 2.0), x, y) { return .Some(.ConfirmClear) }
+        if rect_contains(slop(clr_no, 2.0), x, y) { return .Some(.CancelClear) }
+    } else {
+        let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 58.0, lay.c_tl.y + 7.0, 58.0, 22.0)
+        if rect_contains(slop(clr_r, 2.0), x, y) { return .Some(.RequestClear) }
+    }
+    let _ = hk_lbl
+    .None
+}
+
+priv fn cast_draw_kpi(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    rect: ui.Rect,
+    clip: ui.Rect,
+    val: str,
+    delta: str,
+    label: str,
+    pal: Palette,
+) {
+    if rect.y + rect.h < clip.y || rect.y > clip.y + clip.h { return }
+    draw_group(mut fb, rect, clip, pal)
+    push_text(mut fb, mut tb, ui.Rect.new(rect.x + 12.0, rect.y + 12.0, rect.w - 60.0, 22.0), clip, val, 18.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    if !delta.is_empty() {
+        let dc = if delta == "new" || delta.starts_with("+") { pal.status_ok } else { pal.label_secondary }
+        push_text(mut fb, mut tb, ui.Rect.new(rect.x + rect.w - 58.0, rect.y + 16.0, 46.0, 14.0), clip, delta, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dc)
+    }
+    push_text(mut fb, mut tb, ui.Rect.new(rect.x + 12.0, rect.y + 40.0, rect.w - 24.0, 15.0), clip, label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+}
+
+priv fn draw_cast_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
+    let cv = st.cast_ui
+    let hr = cast_header_btn_rect(st.width)
+    draw_pane_header_bounded(mut fb, mut tb, st.width, pane_content_x(st.width), hr.x - DS_SPACE_2, full, WindowTab.Cast, pal)
+    if cv.cfg.focus_scope != CAST_SCOPE_OFF {
+        let p_lbl = if cv.user_paused { "Resume" } else { "Pause" }
+        let p_sym = if cv.user_paused { "play.fill" } else { "pause.circle" }
+        draw_push_button(mut fb, mut tb, hr, full, p_sym, p_lbl, ButtonTone.Plain, st.pointer.on(hr), pal)
+    }
+
+    let clip = page_clip(st.width, st.height)
+    let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    let lay = cast_layout(st.width, st.page_scroll, cv)
+    let status_txt = if cv.focus_state == .Tracking {
+        "Tracking ${cv.focus_app} (${cast_fmt_dur(cv.focus_active_ms)})"
+    } else if cv.focus_state == .Paused {
+        "Paused (${cast_pause_label(cv.pause_mask)})"
+    } else if cv.focus_state == .Off {
+        "Timer Off"
+    } else if cv.cfg.focus_scope == CAST_SCOPE_SUMMONED {
+        "Cast to start timer"
+    } else {
+        "Waiting for focus"
+    }
+
+    // Settings group
+    draw_section_label(mut fb, mut tb, lay.c_cfg, clip, "Settings · ${status_txt}", pal)
+    draw_group(mut fb, lay.c_cfg, clip, pal)
+    draw_group_separators(mut fb, lay.c_cfg, 6u64, CV_ROW_H, clip, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 0u64, clip, "bolt", "Enable Cast", "Hold trigger and name an app to switch mid-word", cv.cfg.enabled, ptr, pal)
+
+    let r1 = group_row_rect(lay.c_cfg, 1u64, CV_ROW_H)
+    if r1.y + r1.h >= clip.y && r1.y <= clip.y + clip.h {
+        let hk_btn = ui.Rect.new(r1.x + r1.w - DS_ROW_PX - 110.0, r1.y + (r1.h - 26.0) * 0.5, 110.0, 26.0)
+        draw_row_icon_text(mut fb, mut tb, r1, hk_btn.x - r1.x - DS_ROW_PX - DS_SPACE_2, clip, "keyboard", "Cast shortcut", "Click to cycle preset trigger key", pal)
+        draw_push_button(mut fb, mut tb, hk_btn, clip, "", cast_hotkey_label(cv.cfg.binding), ButtonTone.Plain, ptr.on(hk_btn), pal)
+    }
+
+    let r2 = group_row_rect(lay.c_cfg, 2u64, CV_ROW_H)
+    if r2.y + r2.h >= clip.y && r2.y <= clip.y + clip.h {
+        let sc_lbls = cast_scope_labels()
+        let seg = row_segmented_rect(r2, sc_lbls)
+        draw_row_icon_text(mut fb, mut tb, r2, seg.x - r2.x - DS_ROW_PX - DS_SPACE_2, clip, "timer", "Focus timer scope", "Stops on switch, lid close, sleep, lock, or idle", pal)
+        let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, sc_lbls, ptr.hover_x, ptr.hover_y) }
+        draw_segmented(mut fb, mut tb, seg, clip, sc_lbls, cv.cfg.focus_scope.to_f32(), Option<u64>.None, hov, pal.control_well, pal)
+    }
+
+    let r3 = group_row_rect(lay.c_cfg, 3u64, CV_ROW_H)
+    if r3.y + r3.h >= clip.y && r3.y <= clip.y + clip.h {
+        let id_lbls = cast_idle_labels()
+        let seg = row_segmented_rect(r3, id_lbls)
+        draw_row_icon_text(mut fb, mut tb, r3, seg.x - r3.x - DS_ROW_PX - DS_SPACE_2, clip, "pause.circle", "Auto-pause on idle", "Backdates session end to last input", pal)
+        let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, id_lbls, ptr.hover_x, ptr.hover_y) }
+        draw_segmented(mut fb, mut tb, seg, clip, id_lbls, cast_idle_idx(cv.cfg.idle_sec).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
+    }
+
+    lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 4u64, clip, "menubar.rectangle", "Menu bar timer", "Show compact elapsed minutes while tracking", cv.cfg.show_menu_timer, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c_cfg, 5u64, clip, "lock", "Keep double-tap locked", "Ignore Escape while hands-free dictation is locked", cv.cfg.lock_immune_to_escape, ptr, pal)
+
+    // Range bar
+    let rng_lbls = cast_range_labels()
+    let rng_seg = ui.Rect.new(lay.col_x, lay.kpi_y - 32.0, 176.0, 24.0)
+    if rng_seg.y + rng_seg.h >= clip.y && rng_seg.y <= clip.y + clip.h {
+        let hov: Option<u64> = if ptr.on(rng_seg) is .Idle { .None } else { segment_at(rng_seg, rng_lbls, ptr.hover_x, ptr.hover_y) }
+        draw_segmented(mut fb, mut tb, rng_seg, clip, rng_lbls, cast_range_idx(cv.range).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.col_x + 186.0, rng_seg.y + 4.0, lay.col_w - 186.0, 16.0), clip, cv.analytics.compare_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_secondary)
+    }
+
+    // 4 equal-height KPI cards
+    let an = cv.analytics
+    let mw_pct: u64 = if an.total_casts > 0u64 { (an.total_midword * 100u64) / an.total_casts } else { 0u64 }
+    let prev_f: u64 = if an.focus_delta.diff_i64 < 0i64 { an.total_focus_ms + (-an.focus_delta.diff_i64).to_u64() } else { an.total_focus_ms - an.focus_delta.diff_i64.to_u64() }
+    let prev_c: u64 = if an.cast_delta.diff_i64 < 0i64 { an.total_casts + (-an.cast_delta.diff_i64).to_u64() } else { an.total_casts - an.cast_delta.diff_i64.to_u64() }
+    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, cast_fmt_dur(an.total_focus_ms), cast_fmt_delta_focus(an.focus_delta, prev_f), "Focus · ${an.total_sessions} sess", pal)
+    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2), lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, "${an.total_casts}", cast_fmt_delta_count(an.cast_delta, prev_c), "Casts (${mw_pct}%)", pal)
+    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2) * 2.0, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, if an.avg_session_ms > 0u64 { cast_fmt_dur(an.avg_session_ms) } else { "-" }, "", "Avg · ${an.unique_apps} apps", pal)
+    cast_draw_kpi(mut fb, mut tb, ui.Rect.new(lay.col_x + (lay.kpi_w + DS_SPACE_2) * 3.0, lay.kpi_y, lay.kpi_w, CV_KPI_H), clip, cast_fmt_ms(an.avg_snap_ms), "", if an.fastest_snap_ms > 0u64 { "Snap · best ${cast_fmt_ms(an.fastest_snap_ms)}" } else { "Avg snap" }, pal)
+
+    // Activity Bar Chart
+    if lay.c_chart.y + lay.c_chart.h >= clip.y && lay.c_chart.y <= clip.y + clip.h {
+        draw_group(mut fb, lay.c_chart, clip, pal)
+        let ch_title = match cv.range { .Today => "Hourly Focus", .Days7 => "Daily Focus", .Days30 => "30-Day Focus", .All => "Recent Days" }
+        push_text(mut fb, mut tb, ui.Rect.new(lay.c_chart.x + DS_ROW_PX, lay.c_chart.y + 10.0, 200.0, 16.0), clip, ch_title, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+        let bn = an.bars.len()
+        if bn > 0u64 {
+            let area_x = lay.c_chart.x + DS_ROW_PX
+            let area_w = lay.c_chart.w - DS_ROW_PX * 2.0
+            let gap: f32 = if bn > 16u64 { 3.0 } else { 5.0 }
+            let bw = hex_dsp.f32_max((area_w - gap * (bn - 1u64).to_f32()) / bn.to_f32(), 2.0)
+            let base_y = lay.c_chart.y + lay.c_chart.h - 22.0
+            for i in 0u64..bn {
+                let b = an.bars[i]
+                let frac = b.focus_ms.to_f32() / an.bar_max_ms.to_f32()
+                let bh: f32 = if b.focus_ms == 0u64 { 3.0 } else if frac < 0.08 { 5.0 } else { 42.0 * frac }
+                let bx = area_x + i.to_f32() * (bw + gap)
+                let col = if b.focus_ms == 0u64 { pal.meter_off } else if b.is_current { pal.accent } else { pal.accent_ink }
+                fill_rect(mut fb, ui.Rect.new(bx, base_y - bh, bw, bh), clip, 2.0, col)
+                if !b.label.is_empty() {
+                    push_text(mut fb, mut tb, ui.Rect.new(bx - 12.0, base_y + 4.0, bw + 24.0, 12.0), clip, b.label, 9.5, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+                }
+            }
+        }
+    }
+
+    // Apps breakdown
+    if lay.c_apps.y + lay.c_apps.h >= clip.y && lay.c_apps.y <= clip.y + clip.h {
+        draw_group(mut fb, lay.c_apps, clip, pal)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + DS_ROW_PX, lay.c_apps.y + 10.0, 120.0, 16.0), clip, "Apps", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+        let srt_lbls = cast_sort_labels()
+        let srt_seg = ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 124.0, lay.c_apps.y + 6.0, 124.0, 22.0)
+        let shov: Option<u64> = if ptr.on(srt_seg) is .Idle { .None } else { segment_at(srt_seg, srt_lbls, ptr.hover_x, ptr.hover_y) }
+        draw_segmented(mut fb, mut tb, srt_seg, clip, srt_lbls, if cv.sort_by_casts { 1.0f32 } else { 0.0f32 }, Option<u64>.None, shov, pal.control_well, pal)
+        if an.apps.is_empty() {
+            push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + DS_ROW_PX, lay.c_apps.y + 40.0, lay.c_apps.w - DS_ROW_PX * 2.0, 16.0), clip, "No Cast activity yet in this range.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        } else {
+            let max_a = if an.apps.len() > 8u64 { 8u64 } else { an.apps.len() }
+            for i in 0u64..max_a {
+                let row_y = lay.c_apps.y + 34.0 + i.to_f32() * CV_APP_ROW_H
+                let r = an.apps[i]
+                let name_c = if r.is_live { pal.status_ok } else { pal.label_primary }
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + DS_ROW_PX, row_y + 6.0, 150.0, 16.0), clip, r.app_name, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, name_c)
+                let bar_x = lay.c_apps.x + DS_ROW_PX + 158.0
+                let bar_w = hex_dsp.f32_max(lay.c_apps.w - DS_ROW_PX * 2.0 - 270.0, 40.0)
+                fill_rect(mut fb, ui.Rect.new(bar_x, row_y + 12.0, bar_w, 5.0), clip, 2.5, pal.meter_off)
+                let fw = hex_dsp.f32_max(bar_w * (r.share_pct.to_f32() / 100.0), if r.casts > 0u64 || r.focus_ms > 0u64 { 4.0 } else { 0.0 })
+                if fw > 0.0 { fill_rect(mut fb, ui.Rect.new(bar_x, row_y + 12.0, fw, 5.0), clip, 2.5, pal.accent) }
+                let dur_lbl = if r.focus_ms > 0u64 { cast_fmt_dur(r.focus_ms) } else { "-" }
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 104.0, row_y + 6.0, 56.0, 16.0), clip, dur_lbl, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_secondary)
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_apps.x + lay.c_apps.w - DS_ROW_PX - 44.0, row_y + 6.0, 44.0, 16.0), clip, "${r.casts}x", DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+            }
+        }
+    }
+
+    // Timeline
+    if lay.c_tl.y + lay.c_tl.h >= clip.y && lay.c_tl.y <= clip.y + clip.h {
+        draw_group(mut fb, lay.c_tl, clip, pal)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, lay.c_tl.y + 10.0, 68.0, 16.0), clip, "Timeline", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+        let tl_lbls = cast_tl_labels()
+        let tl_seg = ui.Rect.new(lay.c_tl.x + 86.0, lay.c_tl.y + 7.0, 168.0, 22.0)
+        let thov: Option<u64> = if ptr.on(tl_seg) is .Idle { .None } else { segment_at(tl_seg, tl_lbls, ptr.hover_x, ptr.hover_y) }
+        draw_segmented(mut fb, mut tb, tl_seg, clip, tl_lbls, cv.timeline_filter.to_f32(), Option<u64>.None, thov, pal.control_well, pal)
+        if cv.clear_confirm {
+            let clr_ok = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 68.0, lay.c_tl.y + 7.0, 68.0, 22.0)
+            let clr_no = ui.Rect.new(clr_ok.x - 66.0, lay.c_tl.y + 7.0, 60.0, 22.0)
+            draw_push_button(mut fb, mut tb, clr_no, clip, "", "Cancel", ButtonTone.Plain, ptr.on(clr_no), pal)
+            draw_push_button(mut fb, mut tb, clr_ok, clip, "", "Clear", ButtonTone.Danger, ptr.on(clr_ok), pal)
+        } else {
+            let clr_r = ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 58.0, lay.c_tl.y + 7.0, 58.0, 22.0)
+            draw_push_button(mut fb, mut tb, clr_r, clip, "", "Clear", ButtonTone.Plain, ptr.on(clr_r), pal)
+        }
+        if an.timeline.is_empty() {
+            push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, lay.c_tl.y + 40.0, lay.c_tl.w - DS_ROW_PX * 2.0, 16.0), clip, "No events yet.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        } else {
+            let max_t = if an.timeline.len() > 10u64 { 10u64 } else { an.timeline.len() }
+            for i in 0u64..max_t {
+                let row_y = lay.c_tl.y + 36.0 + i.to_f32() * CV_TL_ROW_H
+                let ev = an.timeline[i]
+                let sym = if ev.is_cast { "bolt" } else { "timer" }
+                push_symbol(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX, row_y + 7.0, 12.0, 12.0), clip, sym, 11.0, ICON_WEIGHT_MEDIUM, if ev.is_cast { pal.accent_ink } else { pal.label_tertiary })
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX + 20.0, row_y + 5.0, 130.0, 16.0), clip, ev.app_name, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + DS_ROW_PX + 154.0, row_y + 5.0, 140.0, 16.0), clip, ev.detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+                let bc = if ev.midword { pal.status_ok } else { pal.label_secondary }
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 122.0, row_y + 5.0, 62.0, 16.0), clip, ev.badge, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, bc)
+                push_text(mut fb, mut tb, ui.Rect.new(lay.c_tl.x + lay.c_tl.w - DS_ROW_PX - 56.0, row_y + 5.0, 56.0, 16.0), clip, cast_fmt_ago(cv.now_ms, ev.ts_ms), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+            }
+        }
+    }
+}

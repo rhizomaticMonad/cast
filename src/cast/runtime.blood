@@ -1,0 +1,406 @@
+/// Live runtime coordinator for Cast: hotkey trigger, 80 ms streaming ASR reuse,
+/// instant mid-word window/app raising, HUD notice feedback, focus duration tracking,
+/// and menu bar elapsed timer formatting.
+/// Zero `hex_host` or `.Net` imports (calls `src/host/` wrappers only).
+namespace hex
+
+priv const CAST_STREAM_STEP_SAMPLES: u64 = 1_280u64 // 80 ms @ 16 kHz
+priv const CAST_JOB_ID_BASE: u64 = 900_000_000u64
+priv const CAST_NOTICE_SNAP_NS: u64 = 900_000_000u64
+priv const CAST_NOTICE_MISS_NS: u64 = 750_000_000u64
+priv const CAST_FOCUS_POLL_NS: u64 = 1_000_000_000u64
+
+@derive(Copy, Eq, Show)
+priv enum CastUiAction {
+    ToggleEnabled
+    CycleHotkey
+    SetScope { scope: i32 }
+    SetIdleSec { sec: u32 }
+    ToggleMenuTimer
+    ToggleLockEscape
+    TogglePause
+    SetRange { range: CastRange }
+    SetSortByCasts { by_casts: bool }
+    SetTimelineFilter { filter: u8 }
+    RequestClear
+    CancelClear
+    ConfirmClear
+}
+
+priv struct CastViewState {
+    cfg: CastSettings = CastSettings {}
+    analytics: CastAnalytics = CastAnalytics {}
+    focus_state: CastFocusState = CastFocusState.Idle
+    focus_app: str = ""
+    focus_active_ms: u64 = 0u64
+    pause_mask: u64 = 0u64
+    user_paused: bool = false
+    range: CastRange = CastRange.Today
+    sort_by_casts: bool = false
+    timeline_filter: u8 = 0u8
+    clear_confirm: bool = false
+    now_ms: u64 = 0u64
+}
+
+priv struct LiveCastRuntime {
+    cfg: CastSettings = CastSettings {}
+    active: bool = false
+    job_id: u64 = CAST_JOB_ID_BASE
+    next_job_seq: u64 = 1u64
+    stream_handle: u64 = 0u64
+    started_ns: u64 = 0u64
+    stream_cursor: u64 = 0u64
+    last_partial: str = ""
+    targets: Vec<CastTarget> = []
+    focus: CastFocusTracker = CastFocusTracker {}
+    last_poll_ns: u64 = 0u64
+    tz_offset_secs: i64 = 0i64
+    range: CastRange = CastRange.Today
+    sort_by_casts: bool = false
+    timeline_filter: u8 = 0u8
+    analytics_dirty: bool = true
+    summons_cache: Vec<CastSummonRow> = []
+    sessions_cache: Vec<CastFocusSession> = []
+}
+
+priv fn cast_preset_cycle(b: HotkeyBinding) -> HotkeyBinding {
+    if b.key_code is .None && !b.fn_key && b.opt is .Left { return HotkeyBinding { opt: .Right, mode: .Hold } }
+    if b.key_code is .None && !b.fn_key && b.opt is .Right { return HotkeyBinding { fn_key: true, mode: .Hold } }
+    if b.key_code is .None && b.fn_key { return HotkeyBinding { key_code: .Some(105u16), mode: .Hold } }
+    HotkeyBinding { opt: .Left, mode: .Hold }
+}
+
+priv fn cast_hotkey_label(b: HotkeyBinding) -> str {
+    if b.key_code is .None && !b.fn_key && b.opt is .Left { return "Left Option" }
+    if b.key_code is .None && !b.fn_key && b.opt is .Right { return "Right Option" }
+    if b.key_code is .None && b.fn_key { return "Fn / Globe" }
+    if b.key_code == .Some(105u16) { return "F13" }
+    b.slug()
+}
+
+priv fn cast_sync_settings_to_ls(mut ls: LiveSettings, cfg: CastSettings) {
+    ls.cast_enabled = cfg.enabled
+    ls.cast_binding = cfg.binding
+    ls.cast_matcher = HotkeyMatcher.new(cfg.binding)
+    ls.lock_immune_to_escape = cfg.lock_immune_to_escape
+    sync_matcher_flags(mut ls)
+}
+
+priv fn cast_reload_cache(mut rt: LiveCastRuntime, mut db: bsqlite.Database, now_ms: u64) needs { std.sys.Fs } {
+    let today = cast_ymd_from_epoch_ms(now_ms, rt.tz_offset_secs)
+    let min_ymd = cast_shift_ymd(today, -90i64)
+    rt.summons_cache = cast_load_summons(mut db, min_ymd)
+    rt.sessions_cache = cast_load_focus_sessions(mut db, min_ymd)
+    rt.analytics_dirty = true
+}
+
+priv fn cast_sync_view(mut rt: LiveCastRuntime, mut hist: HistoryUiState, now_ms: u64) {
+    if rt.analytics_dirty || hist.tab is .Cast {
+        let an = cast_build_analytics(
+            rt.range,
+            rt.summons_cache.view_of(),
+            rt.sessions_cache.view_of(),
+            rt.focus,
+            now_ms,
+            rt.tz_offset_secs,
+            rt.sort_by_casts,
+            rt.timeline_filter,
+        )
+        hist.cast_ui.analytics = move an
+        rt.analytics_dirty = false
+    }
+    hist.cast_ui.cfg = rt.cfg
+    hist.cast_ui.focus_state = rt.focus.state
+    hist.cast_ui.focus_app = rt.focus.app_name.clone()
+    hist.cast_ui.focus_active_ms = rt.focus.active_ms
+    hist.cast_ui.pause_mask = rt.focus.pause_mask
+    hist.cast_ui.user_paused = rt.focus.user_paused
+    hist.cast_ui.range = rt.range
+    hist.cast_ui.sort_by_casts = rt.sort_by_casts
+    hist.cast_ui.timeline_filter = rt.timeline_filter
+    hist.cast_ui.now_ms = now_ms
+}
+
+priv fn init_live_cast(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64)
+    needs { hex_host.AsrHost, std.sys.Fs }
+{
+    let cfg = cast_load_settings(mut db)
+    cast_recover_live_checkpoint(mut db)
+    let tz = host_local_tz_offset_secs(now_ms)
+    app.cast.cfg = cfg
+    app.cast.tz_offset_secs = tz
+    app.cast.focus.state = if cfg.focus_scope == CAST_SCOPE_OFF { .Off } else { .Idle }
+    cast_sync_settings_to_ls(mut app.settings, cfg)
+    cast_reload_cache(mut app.cast, mut db, now_ms)
+    cast_sync_view(mut app.cast, mut app.history, now_ms)
+}
+
+priv fn hud_notice_set(mut hud: LiveHudState, text: str, until_ns: u64) {
+    hud.notice_text = text.clone()
+    hud.notice_until_ns = until_ns
+}
+
+priv fn cast_pick_stream_handle(app: LiveRuntime) -> u64 {
+    if app.models.draft_handle != 0u64 && app.models.draft_ready {
+        return app.models.draft_handle
+    }
+    if app.models.active_handle != 0u64 && app.models.active_streams {
+        return app.models.active_handle
+    }
+    0u64
+}
+
+priv fn cast_begin(mut app: LiveRuntime, now_ns: u64)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.AudioHost }
+{
+    if !app.cast.cfg.enabled || app.cast.active || app.machine.is_active() { return }
+    let sh = cast_pick_stream_handle(app)
+    let tsv = host_screen_list_windows()
+    app.cast.targets = cast_parse_windows_tsv(tsv)
+    app.cast.last_partial = ""
+    app.cast.started_ns = now_ns
+    app.cast.stream_handle = sh
+    app.cast.job_id = CAST_JOB_ID_BASE + app.cast.next_job_seq
+    app.cast.next_job_seq += 1u64
+    app.audio.captured_16k.clear()
+    app.audio.stream_cursor = 0u64
+    app.cast.stream_cursor = 0u64
+    app.cast.active = true
+    let _ = audio_ensure_open_at(mut app.audio, true, now_ns)
+    if sh != 0u64 {
+        let _ = host_asr_submit_stream_begin(sh, app.cast.job_id)
+    }
+    hud_notice_set(mut app.hud, "Cast: say an app...", now_ns + 10_000_000_000u64)
+    app.hud.preview_until_ns = now_ns + 10_000_000_000u64
+    app.hud.preview_start_ns = now_ns
+}
+
+priv fn cast_finish_cancel(mut app: LiveRuntime, now_ns: u64) needs { hex_host.AsrHost } {
+    if !app.cast.active { return }
+    if app.cast.stream_handle != 0u64 {
+        host_asr_cancel_stream(app.cast.stream_handle, app.cast.job_id)
+    }
+    app.cast.active = false
+    app.cast.stream_handle = 0u64
+    app.cast.last_partial = ""
+    if app.hud.preview_until_ns > now_ns { app.hud.preview_until_ns = 0u64 }
+    hud_notice_clear(mut app.hud)
+}
+
+priv fn cast_commit_match(mut app: LiveRuntime, m: CastMatch, spoken: str, now_ns: u64, mut db: bsqlite.Database)
+    needs { hex_host.AsrHost, hex_host.PasteHost, std.sys.Fs }
+{
+    if app.cast.stream_handle != 0u64 {
+        host_asr_cancel_stream(app.cast.stream_handle, app.cast.job_id)
+    }
+    let elapsed_ms: u64 = if now_ns > app.cast.started_ns { (now_ns - app.cast.started_ns) / 1_000_000u64 } else { 0u64 }
+    app.cast.active = false
+    app.cast.stream_handle = 0u64
+    app.cast.last_partial = ""
+    let _ = host_cast_raise_window(m.target.pid, m.target.wid, m.target.bundle_id)
+    let now_ms = host_epoch_ms().to_u64()
+    let ymd = cast_ymd_from_epoch_ms(now_ms, app.cast.tz_offset_secs)
+    cast_record_summon(mut db, now_ms, ymd, m.target.app_name, m.target.bundle_id, spoken, m.midword, elapsed_ms)
+    cast_focus_on_summon(mut app.cast.focus, m.target.app_name, m.target.bundle_id, now_ms, ymd, app.cast.cfg.focus_scope)
+    cast_reload_cache(mut app.cast, mut db, now_ms)
+    cast_sync_view(mut app.cast, mut app.history, now_ms)
+    hud_notice_set(mut app.hud, m.target.app_name, now_ns + CAST_NOTICE_SNAP_NS)
+    app.hud.preview_until_ns = now_ns + CAST_NOTICE_SNAP_NS
+    app.history.dirty = true
+    app.menu.last_refresh_ns = 0u64
+}
+
+priv fn cast_stop(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
+    needs { hex_host.AsrHost, hex_host.PasteHost, std.sys.Fs }
+{
+    if !app.cast.active { return }
+    let spoken = app.cast.last_partial.clone()
+    let m = cast_match_final(app.cast.targets.view_of(), spoken)
+    if m.matched {
+        cast_commit_match(mut app, m, spoken, now_ns, mut db)
+        return
+    }
+    if app.cast.stream_handle != 0u64 {
+        host_asr_cancel_stream(app.cast.stream_handle, app.cast.job_id)
+    }
+    app.cast.active = false
+    app.cast.stream_handle = 0u64
+    app.cast.last_partial = ""
+    if spoken.trim().is_empty() {
+        if app.hud.preview_until_ns > now_ns { app.hud.preview_until_ns = 0u64 }
+        hud_notice_clear(mut app.hud)
+    } else {
+        hud_notice_set(mut app.hud, "No match: ${spoken.trim()}", now_ns + CAST_NOTICE_MISS_NS)
+        app.hud.preview_until_ns = now_ns + CAST_NOTICE_MISS_NS
+    }
+}
+
+priv fn cast_handle_asr_event(mut app: LiveRuntime, ae: HostAsrEvent, now_ns: u64, mut db: bsqlite.Database) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, std.sys.Fs }
+{
+    if ae.job_id < CAST_JOB_ID_BASE { return false }
+    if !app.cast.active || ae.job_id != app.cast.job_id { return true }
+    if ae.kind is .StreamPartial {
+        let txt = ae.text.trim().clone()
+        if !txt.is_empty() {
+            app.cast.last_partial = txt.clone()
+            let m = cast_match_partial(app.cast.targets.view_of(), txt)
+            if m.matched {
+                cast_commit_match(mut app, m, txt, now_ns, mut db)
+                return true
+            }
+            if !m.top_label.is_empty() {
+                hud_notice_set(mut app.hud, "${txt} -> ${m.top_label}", now_ns + 10_000_000_000u64)
+            } else {
+                hud_notice_set(mut app.hud, txt, now_ns + 10_000_000_000u64)
+            }
+        }
+    }
+    true
+}
+
+priv fn cast_flush_open_focus(mut app: LiveRuntime, now_ms: u64, end_reason: i32, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if cast_finalize_open(mut app.cast.focus, now_ms, end_reason) is .Some(sess) {
+        cast_record_focus(mut db, sess)
+    }
+    cast_clear_live_checkpoint(mut db)
+}
+
+priv fn cast_step_live(mut app: LiveRuntime, triggers: HotkeyTriggers, now_ns: u64, mut db: bsqlite.Database)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.AudioHost, std.sys.Fs }
+{
+    if triggers.cast_cancel { cast_finish_cancel(mut app, now_ns) }
+    else if triggers.cast_start { cast_begin(mut app, now_ns) }
+    else if triggers.cast_stop { cast_stop(mut app, now_ns, mut db) }
+
+    if app.cast.active && app.cast.stream_handle != 0u64 {
+        let cur_len = app.audio.captured_16k.len()
+        if cur_len >= app.cast.stream_cursor + CAST_STREAM_STEP_SAMPLES {
+            let ok = host_asr_submit_stream_feed(app.cast.stream_handle, app.cast.job_id, app.audio.captured_16k.view_of()[app.cast.stream_cursor..cur_len])
+            if ok { app.cast.stream_cursor = cur_len }
+        }
+    }
+
+    if app.cast.last_poll_ns != 0u64 && now_ns < app.cast.last_poll_ns + CAST_FOCUS_POLL_NS {
+        return
+    }
+    app.cast.last_poll_ns = now_ns
+    let now_ms = host_epoch_ms().to_u64()
+    let (pmask, idle_ms) = host_cast_power_state()
+    let app_name = host_frontmost_app_name()
+    let bundle_id = host_frontmost_bundle()
+    let prev_state = app.cast.focus.state
+    if cast_focus_step(mut app.cast.focus, app_name, bundle_id, pmask, idle_ms, app.cast.cfg.idle_sec, now_ms, app.cast.tz_offset_secs, app.cast.cfg.focus_scope) is .Some(closed) {
+        cast_record_focus(mut db, closed)
+        cast_reload_cache(mut app.cast, mut db, now_ms)
+        app.menu.last_refresh_ns = 0u64
+        if app.history.tab is .Cast { app.history.dirty = true }
+    }
+    if app.cast.focus.state != prev_state {
+        app.menu.last_refresh_ns = 0u64
+        if app.history.tab is .Cast { app.history.dirty = true }
+    }
+    if app.cast.focus.state == .Tracking && cast_sat_sub(now_ms, app.cast.focus.last_checkpoint_ms) >= CAST_CHECKPOINT_MS {
+        if cast_focus_to_live(app.cast.focus) is .Some(live) {
+            cast_save_live_checkpoint(mut db, live)
+            app.cast.focus.last_checkpoint_ms = now_ms
+        }
+    }
+    if app.history_open && app.history.tab is .Cast {
+        cast_sync_view(mut app.cast, mut app.history, now_ms)
+        app.history.dirty = true
+    }
+}
+
+priv fn cast_menu_timer_label(rt: LiveCastRuntime) -> str {
+    if !rt.cfg.show_menu_timer || rt.focus.state != .Tracking || rt.focus.active_ms < 60_000u64 {
+        return ""
+    }
+    let m = rt.focus.active_ms / 60_000u64
+    if m < 60u64 { return " ${m}m" }
+    let h = m / 60u64
+    let rm = m % 60u64
+    if rm == 0u64 { return " ${h}h" }
+    " ${h}h${rm}m"
+}
+
+priv fn apply_cast_ui_action(mut app: LiveRuntime, act: CastUiAction, _now_ns: u64, mut db: bsqlite.Database)
+    needs { hex_host.AsrHost, std.sys.Fs }
+{
+    let now_ms = host_epoch_ms().to_u64()
+    match act {
+        CastUiAction.ToggleEnabled => {
+            app.cast.cfg.enabled = !app.cast.cfg.enabled
+            cast_save_settings(mut db, app.cast.cfg)
+            cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+        }
+        CastUiAction.CycleHotkey => {
+            app.cast.cfg.binding = cast_preset_cycle(app.cast.cfg.binding)
+            cast_save_settings(mut db, app.cast.cfg)
+            cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+        }
+        CastUiAction.SetScope { scope } => {
+            app.cast.cfg.focus_scope = scope
+            cast_save_settings(mut db, app.cast.cfg)
+            if scope == CAST_SCOPE_OFF {
+                cast_flush_open_focus(mut app, now_ms, CAST_END_SWITCH, mut db)
+                app.cast.focus.state = .Off
+            } else if app.cast.focus.state == .Off {
+                app.cast.focus.state = .Idle
+            }
+            cast_reload_cache(mut app.cast, mut db, now_ms)
+        }
+        CastUiAction.SetIdleSec { sec } => {
+            app.cast.cfg.idle_sec = sec
+            cast_save_settings(mut db, app.cast.cfg)
+        }
+        CastUiAction.ToggleMenuTimer => {
+            app.cast.cfg.show_menu_timer = !app.cast.cfg.show_menu_timer
+            cast_save_settings(mut db, app.cast.cfg)
+            app.menu.last_refresh_ns = 0u64
+        }
+        CastUiAction.ToggleLockEscape => {
+            app.cast.cfg.lock_immune_to_escape = !app.cast.cfg.lock_immune_to_escape
+            cast_save_settings(mut db, app.cast.cfg)
+            cast_sync_settings_to_ls(mut app.settings, app.cast.cfg)
+        }
+        CastUiAction.TogglePause => {
+            app.cast.focus.user_paused = !app.cast.focus.user_paused
+            if app.cast.focus.user_paused {
+                cast_flush_open_focus(mut app, now_ms, CAST_END_USER_PAUSE, mut db)
+                app.cast.focus.state = .Paused
+                app.cast.focus.pause_mask = CAST_PAUSE_USER
+            } else {
+                app.cast.focus.pause_mask = 0u64
+                app.cast.focus.state = if app.cast.cfg.focus_scope == CAST_SCOPE_OFF { .Off } else { .Idle }
+            }
+            cast_reload_cache(mut app.cast, mut db, now_ms)
+            app.menu.last_refresh_ns = 0u64
+        }
+        CastUiAction.SetRange { range } => {
+            app.cast.range = range
+            app.cast.analytics_dirty = true
+        }
+        CastUiAction.SetSortByCasts { by_casts } => {
+            app.cast.sort_by_casts = by_casts
+            app.cast.analytics_dirty = true
+        }
+        CastUiAction.SetTimelineFilter { filter } => {
+            app.cast.timeline_filter = filter
+            app.cast.analytics_dirty = true
+        }
+        CastUiAction.RequestClear => {
+            app.history.cast_ui.clear_confirm = true
+        }
+        CastUiAction.CancelClear => {
+            app.history.cast_ui.clear_confirm = false
+        }
+        CastUiAction.ConfirmClear => {
+            app.history.cast_ui.clear_confirm = false
+            cast_clear_history(mut db)
+            cast_reload_cache(mut app.cast, mut db, now_ms)
+        }
+    }
+    cast_sync_view(mut app.cast, mut app.history, now_ms)
+    app.history.dirty = true
+}

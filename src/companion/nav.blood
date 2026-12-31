@@ -162,7 +162,7 @@ priv fn companion_apply_nav(mut st: HistoryUiState, snap: SettingsSnap, code: i3
             }
             .None
         }
-        WindowTab.General | WindowTab.AppIcon | WindowTab.Vocabulary | WindowTab.Modes | WindowTab.Labs => {
+        WindowTab.General | WindowTab.AppIcon | WindowTab.Vocabulary | WindowTab.Modes | WindowTab.Labs | WindowTab.Cast => {
             companion_scroll_page(mut st, snap, nav)
             .None
         }

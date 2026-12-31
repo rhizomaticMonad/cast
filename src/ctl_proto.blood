@@ -167,6 +167,8 @@ priv fn parse_window_tab(name: str) -> Option<WindowTab> {
         .Some(WindowTab.Modes)
     } else if t == "labs" {
         .Some(WindowTab.Labs)
+    } else if t == "cast" {
+        .Some(WindowTab.Cast)
     } else {
         .None
     }

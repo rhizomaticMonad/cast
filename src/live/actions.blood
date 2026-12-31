@@ -494,6 +494,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.VocabV2 { act: vact } => apply_vocab_v2_action(mut app, vact, mut db)
         HistoryUiAction.Modes { act: mact } => apply_modes_ui_action(mut app, mact, host_epoch_ms().to_u64(), mut db)
         HistoryUiAction.Labs { act: lact } => apply_labs_action(mut app, lact, now_ns, mut db)
+        HistoryUiAction.Cast { act: cact } => apply_cast_ui_action(mut app, cact, now_ns, mut db)
         HistoryUiAction.Onboarding { act: oact } => apply_onboarding_action(mut app, oact, mut db)
         HistoryUiAction.PreviewHud => {
             if now_ns < app.hud.preview_until_ns {

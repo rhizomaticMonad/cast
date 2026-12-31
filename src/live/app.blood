@@ -141,6 +141,7 @@ priv struct LiveRuntime {
     downloads: ModelDownloadRuntime = ModelDownloadRuntime {}
     updater: UpdaterRuntime = UpdaterRuntime {}
     scripting: ScriptingRuntime = ScriptingRuntime {}
+    cast: LiveCastRuntime = LiveCastRuntime {}
     status: u64
     hotkey_handle: u64 = 0
     menu: LiveStatusState
@@ -325,9 +326,11 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     qa_sync_thumb_settings(app.capture.settings)
     host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
     init_updater(mut app, mut db, db_path, host_now_ns())
+    init_live_cast(mut app, mut db, host_epoch_ms().to_u64())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
     defer {
+        cast_flush_open_focus(mut app, host_epoch_ms().to_u64(), CAST_END_QUIT, mut db)
         app.panel.close()
         host_jsc_unload()
         host_download_cancel()
@@ -417,7 +420,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
             let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
-            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
+            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.cast.active || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
                 app.history.onboarding.active
@@ -529,7 +532,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
 
         // Already captured speech must invalidate any speculative final BEFORE
         // a key-up (or a menu/ctl stop) from the same UI poll can paste it.
-        let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+        let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail || app.cast.active
         let mtg_rec = app.meetings.menu_state is .Recording
         let annot_rec = app.annot.phase is .Recording
         let rec_mic_guard = live_mic_active(app)
@@ -572,9 +575,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if app.running { handle_hud_action(mut app, hud_action, now_ns, mut events) }
         let triggers = HotkeyTriggers {}
         if app.running {
-            let rec = drain_hotkeys(hk, mut app.settings, app.machine, now_ns, mut app.auto_submit, app.capture.settings, mut triggers, mut app.paste_picker.gesture, mut events, HotkeyActiveModes { annotate: app.annot.phase is .Recording, recording: cap_phase_rec_active(app.capture.phase), paste_picker_open: app.paste_picker.open, capture_countdown: app.capture.phase is .Countdown, capture_picking: cap_is_picking(app.capture) })
+            let rec = drain_hotkeys(hk, mut app.settings, app.machine, now_ns, mut app.auto_submit, app.capture.settings, mut triggers, mut app.paste_picker.gesture, mut events, HotkeyActiveModes { annotate: app.annot.phase is .Recording, recording: cap_phase_rec_active(app.capture.phase), paste_picker_open: app.paste_picker.open, capture_countdown: app.capture.phase is .Countdown, capture_picking: cap_is_picking(app.capture), cast: app.cast.active })
             apply_recorder_result(mut app, rec, mut db)
         }
+        cast_step_live(mut app, triggers, now_ns, mut db)
         if triggers.capture_cancel && app.capture.phase is .Countdown {
             let _ = cancel_live_capture(mut app)
         }

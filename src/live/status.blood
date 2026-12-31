@@ -404,6 +404,7 @@ priv fn sync_live_status_menu(
     recording_screen: bool,
     recording_screen_paused: bool,
     recording_screen_can_pause: bool,
+    cast_timer: str,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
@@ -455,7 +456,7 @@ priv fn sync_live_status_menu(
     } else if show_meeting_ind {
         " ${meeting_elapsed_str}"
     } else {
-        ""
+        cast_timer.clone()
     }
     if desired_title != st.last_title {
         host_status_set_title(status, desired_title)
